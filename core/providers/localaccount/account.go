@@ -507,11 +507,13 @@ func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
 func (m *Manager) Status() AccountStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.disabled {
-		return AccountStatus{}
-	}
 	status := m.status
-	if m.current == nil && status.Error == "" {
+	if m.disabled {
+		// A disconnected account can still have an active reauthorization session.
+		status = AccountStatus{}
+	} else if m.current != nil {
+		status = AccountStatus{Connected: true, Identity: m.current.identity, ExpiresAt: m.current.expires}
+	} else if status.Error == "" {
 		if m.kind == schemas.ChatGPT {
 			var c credential
 			if readObject(m.path, &c) == nil && c.Access != "" && c.Identity != "" {
@@ -522,9 +524,6 @@ func (m *Manager) Status() AccountStatus {
 				status = AccountStatus{Connected: true, ExpiresAt: a.Expires}
 			}
 		}
-	}
-	if m.current != nil {
-		status = AccountStatus{Connected: true, Identity: m.current.identity, ExpiresAt: m.current.expires}
 	}
 	if m.login != nil {
 		status.LoginState = m.login.stateName

@@ -76,9 +76,12 @@ func TestLocalAccountIDTokenValidation(t *testing.T) {
 func TestLocalAccountManualLogin(t *testing.T) {
 	m, err := newManager(schemas.ChatGPT, schemas.LocalAccountConfig{DataDir: t.TempDir()}, nil)
 	require.NoError(t, err)
+	require.NoError(t, m.Disconnect())
+	require.Equal(t, AccountStatus{}, m.Status())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	m.login = &loginSession{id: "session", state: "state", nonce: "nonce", verifier: "verifier", redirect: "http://127.0.0.1:1455/auth/callback", stateName: "pending", cancel: cancel, context: ctx}
+	require.Equal(t, AccountStatus{LoginState: "pending"}, m.Status())
 	m.http, _ = identityClient(t, jwt.MapClaims{"iss": authOrigin, "sub": "subject", "aud": "issued-client", "exp": time.Now().Add(time.Hour).Unix(), "nonce": "nonce"})
 	require.ErrorContains(t, m.CompleteLogin("session", "http://127.0.0.1:1455/auth/callback?code=code&state=wrong&client_id=issued-client"), "state mismatch")
 	require.ErrorContains(t, m.CompleteLogin("session", "http://evil.test/auth/callback?code=code&state=state&client_id=issued-client"), "does not match")
@@ -96,6 +99,21 @@ func TestLocalAccountManualLogin(t *testing.T) {
 	restored, err := newManager(schemas.ChatGPT, schemas.LocalAccountConfig{DataDir: filepath.Dir(m.root)}, m.http)
 	require.NoError(t, err)
 	require.True(t, restored.Status().Connected)
+}
+
+func BenchmarkLocalAccountLoginStatus(b *testing.B) {
+	b.Run("connected", func(b *testing.B) {
+		m := &Manager{current: &session{identity: "subject"}}
+		for b.Loop() {
+			m.Status()
+		}
+	})
+	b.Run("reconnecting", func(b *testing.B) {
+		m := &Manager{disabled: true, login: &loginSession{stateName: "pending"}}
+		for b.Loop() {
+			m.Status()
+		}
+	})
 }
 
 func TestLocalAccountReturningCallbackClientID(t *testing.T) {

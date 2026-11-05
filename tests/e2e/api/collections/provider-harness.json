@@ -282494,6 +282494,34 @@
       "description": "Native ChatGPT plan and CodeBuddy desktop accounts: all three ingress protocols, streaming and unary. Connect accounts locally first; set chatgptModel and codebuddyModel to available models. Manual live execution only; unexpected failures are not skipped.",
       "item": [
         {
+          "name": "chatgpt local account reconnect pending status",
+          "description": "Run against an isolated loopback profile with the ChatGPT provider enabled and accounts/chatgpt.disconnected set to true before startup. Port 1455 must be free. Starts a login session that expires automatically after five minutes.",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/providers/chatgpt/account/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('login started', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.sendRequest(pm.variables.get('baseUrl') + '/api/providers/chatgpt/account', function (err, response) {",
+                  "  pm.test('disconnected account reports its pending login', function () {",
+                  "    pm.expect(err).to.not.exist;",
+                  "    pm.expect(response.code, response.text()).to.equal(200);",
+                  "    var status = response.json();",
+                  "    pm.expect(status.connected, response.text()).to.equal(false);",
+                  "    pm.expect(status.login_state, response.text()).to.equal('pending');",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "chatgpt local account chat nonstream",
           "request": {
             "method": "POST",
