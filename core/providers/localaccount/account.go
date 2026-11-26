@@ -13,10 +13,12 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -29,8 +31,14 @@ import (
 const authOrigin = "https://auth.openai.com"
 const resource = "https://api.openai.com/v1"
 const directScope = "chatgpt.tokens.use.direct"
-const buddyBase = "https://copilot.tencent.com/v2"
+const buddyDefaultOrigin = "https://copilot.tencent.com"
+const buddyStagingOrigin = "https://staging-copilot.tencent.com"
+const buddyIntlOrigin = "https://www.codebuddy.ai"
+const buddyIntlStagingOrigin = "https://staging-codebuddy.tencent.com"
+const buddyBase = buddyDefaultOrigin + "/v2"
 const maxAuthBytes = 1 << 20
+
+var buddyBackupPattern = regexp.MustCompile(`\.\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.\d+\.[0-9a-fA-F-]+\.info$`)
 
 // Cold credential loads and mutations serialize across overlapping provider rebuilds.
 var credentialMutation sync.Mutex
@@ -55,12 +63,14 @@ type credential struct {
 }
 
 type session struct {
-	token    string
-	headers  map[string]string
-	identity string
-	expires  int64
-	source   string
-	modified time.Time
+	token         string
+	headers       map[string]string
+	identity      string
+	expires       int64
+	source        string
+	modified      time.Time
+	origin        string
+	international bool
 }
 
 // Manager owns one credential and at most one pending login. No tokens reach config.json.
@@ -382,21 +392,63 @@ func buddyDocument(path string) (map[string]json.RawMessage, buddyAuth, map[stri
 	return doc, a, acct, nil
 }
 
-func (m *Manager) buddyPath() (string, error) {
-	if m.path != "" {
-		return m.path, nil
+func isBuddyBackupFile(name string) bool {
+	return buddyBackupPattern.MatchString(name)
+}
+
+func isValidBuddyDomainHost(host string) bool {
+	if len(host) == 0 || len(host) > 253 || !strings.Contains(host, ".") {
+		return false
 	}
-	entries, err := os.ReadDir(desktopDirectory())
+	if strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			if !isAlnum && (c != '-' || i == 0 || i == len(label)-1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func buddyEndpoint(domain string) (string, bool) {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	switch d {
+	case "", "copilot.tencent.com", "www.codebuddy.cn", "codebuddy.cn", "www.workbuddy.cn", "workbuddy.cn", "tencent.sso.copilot.tencent.com", "tencent.sso.codebuddy.cn":
+		return buddyDefaultOrigin, false
+	case "staging-copilot.tencent.com", "staging.codebuddy.cn", "staging.workbuddy.cn", "tencent.sso.copilot-staging.tencent.com", "tencent.staging-sso.codebuddy.cn":
+		return buddyStagingOrigin, false
+	case "www.codebuddy.ai", "codebuddy.ai", "www.workbuddy.ai", "workbuddy.ai":
+		return buddyIntlOrigin, true
+	case "staging-codebuddy.tencent.com":
+		return buddyIntlStagingOrigin, true
+	default:
+		if isValidBuddyDomainHost(d) {
+			return "https://" + d, strings.HasSuffix(d, ".codebuddy.ai") || strings.HasSuffix(d, ".workbuddy.ai")
+		}
+		return buddyDefaultOrigin, false
+	}
+}
+
+func selectBuddyFile(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return "", errors.New("CodeBuddy desktop credentials were not found")
 	}
 	var best string
 	var latest time.Time
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".info") {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".info") || isBuddyBackupFile(e.Name()) {
 			continue
 		}
-		p := filepath.Join(desktopDirectory(), e.Name())
+		p := filepath.Join(dir, e.Name())
 		if _, _, _, err := buddyDocument(p); err != nil {
 			continue
 		}
@@ -410,6 +462,13 @@ func (m *Manager) buddyPath() (string, error) {
 		return "", errors.New("sign in to the CodeBuddy desktop app first")
 	}
 	return best, nil
+}
+
+func (m *Manager) buddyPath() (string, error) {
+	if m.path != "" {
+		return m.path, nil
+	}
+	return selectBuddyFile(desktopDirectory())
 }
 
 func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
@@ -427,11 +486,16 @@ func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
 	if domain == "" {
 		domain = "www.codebuddy.cn"
 	}
+	origin, international := buddyEndpoint(domain)
 	enterprise := ""
 	if acct["enterpriseId"] != nil {
 		enterprise = fmt.Sprint(acct["enterpriseId"])
 	}
-	headers := map[string]string{"X-User-Id": fmt.Sprint(acct["uid"]), "X-Enterprise-Id": enterprise, "X-Tenant-Id": enterprise, "X-Domain": domain, "User-Agent": "CLI/2.63.2 CodeBuddy/2.63.2"}
+	headers := map[string]string{"X-User-Id": fmt.Sprint(acct["uid"]), "X-Domain": domain, "User-Agent": "CLI/2.63.2 CodeBuddy/2.63.2"}
+	if enterprise != "" {
+		headers["X-Enterprise-Id"] = enterprise
+		headers["X-Tenant-Id"] = enterprise
+	}
 	if a.Expires <= time.Now().Add(time.Minute).UnixMilli() {
 		if a.Refresh == "" {
 			return nil, errors.New("CodeBuddy token expired; sign in to the desktop app again")
@@ -444,7 +508,7 @@ func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
 		refreshHeaders["Authorization"] = "Bearer " + a.Access
 		refreshHeaders["X-Refresh-Token"] = a.Refresh
 		refreshHeaders["X-Auth-Refresh-Source"] = "plugin"
-		raw, err := m.exchange(ctx, buddyBase+"/plugin/auth/token/refresh", nil, refreshHeaders)
+		raw, err := m.exchange(ctx, origin+"/v2/plugin/auth/token/refresh", nil, refreshHeaders)
 		if err != nil {
 			return nil, err
 		}
@@ -493,6 +557,7 @@ func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
 		}
 		a = fresh
 		headers["X-Domain"] = fresh.Domain
+		origin, international = buddyEndpoint(fresh.Domain)
 	}
 	hash := sha256.Sum256([]byte(headers["X-User-Id"] + "\x00" + enterprise + "\x00" + headers["X-Domain"]))
 	var modified time.Time
@@ -500,7 +565,7 @@ func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
 		modified = info.ModTime()
 	}
 	m.nextCheck = time.Now().Add(5 * time.Second)
-	return &session{token: a.Access, headers: headers, identity: fmt.Sprintf("%x", hash[:8]), expires: a.Expires, source: path, modified: modified}, nil
+	return &session{token: a.Access, headers: headers, identity: fmt.Sprintf("%x", hash[:8]), expires: a.Expires, source: path, modified: modified, origin: origin, international: international}, nil
 }
 
 // Status reads persisted state without making upstream calls.

@@ -1007,3 +1007,261 @@ func TestLocalAccountDeepSeekHarnessOpeningWireRemoved(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalAccountCodeBuddyEndpointResolution(t *testing.T) {
+	for _, tc := range []struct {
+		domain string
+		origin string
+		intl   bool
+	}{
+		{"", buddyDefaultOrigin, false},
+		{"www.codebuddy.cn", buddyDefaultOrigin, false},
+		{"copilot.tencent.com", buddyDefaultOrigin, false},
+		{"www.workbuddy.cn", buddyDefaultOrigin, false},
+		{"tencent.sso.copilot.tencent.com", buddyDefaultOrigin, false},
+		{"staging-copilot.tencent.com", buddyStagingOrigin, false},
+		{"staging.codebuddy.cn", buddyStagingOrigin, false},
+		{"www.codebuddy.ai", buddyIntlOrigin, true},
+		{"codebuddy.ai", buddyIntlOrigin, true},
+		{"WWW.CODEBUDDY.AI", buddyIntlOrigin, true},
+		{"www.workbuddy.ai", buddyIntlOrigin, true},
+		{"staging-codebuddy.tencent.com", buddyIntlStagingOrigin, true},
+		{"acme.sso.copilot.tencent.com", "https://acme.sso.copilot.tencent.com", false},
+		{"codebuddy.example.com", "https://codebuddy.example.com", false},
+		{"127.0.0.1", buddyDefaultOrigin, false},
+		{"localhost", buddyDefaultOrigin, false},
+		{"169.254.169.254", buddyDefaultOrigin, false},
+		{"evil.com/path", buddyDefaultOrigin, false},
+		{"user@evil.com", buddyDefaultOrigin, false},
+	} {
+		origin, intl := buddyEndpoint(tc.domain)
+		require.Equal(t, tc.origin, origin, "domain=%q", tc.domain)
+		require.Equal(t, tc.intl, intl, "domain=%q", tc.domain)
+	}
+}
+
+func TestLocalAccountCodeBuddyBackupFileSkipped(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, "Tencent-Cloud.coding-copilot.info")
+	backup := filepath.Join(dir, "Tencent-Cloud.coding-copilot.2026-11-26T14-48-45-465Z.90756.23768255-4a40-4d5b-b612-37c40617b7fb.info")
+	encrypted := filepath.Join(dir, "workbuddy-desktop.info")
+
+	require.NoError(t, atomicJSON(active, map[string]any{"auth": map[string]any{"accessToken": "intl", "domain": "www.codebuddy.ai"}, "account": map[string]any{"uid": "u-intl"}}))
+	require.NoError(t, atomicJSON(backup, map[string]any{"auth": map[string]any{"accessToken": "old-cn", "domain": "www.codebuddy.cn"}, "account": map[string]any{"uid": "u-cn"}}))
+	require.NoError(t, atomicJSON(encrypted, map[string]any{"auth": map[string]any{"accessToken": map[string]any{"$wbEncrypted": 1}}, "account": map[string]any{"uid": "u-enc"}}))
+
+	oldTime := time.Now().Add(-time.Minute)
+	newTime := time.Now()
+	require.NoError(t, os.Chtimes(active, oldTime, oldTime))
+	require.NoError(t, os.Chtimes(backup, newTime, newTime))
+	require.NoError(t, os.Chtimes(encrypted, newTime, newTime))
+
+	got, err := selectBuddyFile(dir)
+	require.NoError(t, err)
+	require.Equal(t, active, got)
+
+	onlyBackups := t.TempDir()
+	require.NoError(t, atomicJSON(filepath.Join(onlyBackups, filepath.Base(backup)), map[string]any{"auth": map[string]any{"accessToken": "old-cn"}, "account": map[string]any{"uid": "u-cn"}}))
+	_, err = selectBuddyFile(onlyBackups)
+	require.ErrorContains(t, err, "sign in to the CodeBuddy desktop app first")
+}
+
+func TestLocalAccountCodeBuddyInternationalRefresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Tencent-Cloud.coding-copilot.info")
+	require.NoError(t, atomicJSON(path, map[string]any{
+		"auth":    map[string]any{"accessToken": "expired-intl", "refreshToken": "intl-refresh", "domain": "www.codebuddy.ai", "expiresAt": 0},
+		"account": map[string]any{"uid": "u-intl"},
+	}))
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "https://www.codebuddy.ai/v2/plugin/auth/token/refresh", r.URL.String())
+		require.Equal(t, "www.codebuddy.ai", r.Header.Get("X-Domain"))
+		require.Empty(t, r.Header.Get("X-Enterprise-Id"))
+		require.Empty(t, r.Header.Get("X-Tenant-Id"))
+		return jsonResponse(`{"code":0,"data":{"accessToken":"fresh-intl","refreshToken":"rotated-intl","expiresIn":3600,"domain":"www.codebuddy.ai"}}`), nil
+	})}
+	m, err := newManager(schemas.CodeBuddy, schemas.LocalAccountConfig{DataDir: t.TempDir(), CredentialFile: path}, hc)
+	require.NoError(t, err)
+	s, err := m.authorize(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "fresh-intl", s.token)
+	require.Equal(t, buddyIntlOrigin, s.origin)
+	require.True(t, s.international)
+}
+
+func TestLocalAccountCodeBuddyModelDiscoveryEndpoints(t *testing.T) {
+	t.Run("international uses v3 config", func(t *testing.T) {
+		var paths []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			require.Equal(t, "/v3/config", r.URL.Path)
+			fmt.Fprint(w, `{"code":0,"data":{"models":[{"id":"deepseek-v4.1-flash"},{"id":"glm-5.3-flash"}]}}`)
+		}))
+		defer server.Close()
+		p := testProvider(t, schemas.CodeBuddy, server.URL+"/v2")
+		p.account.current.international = true
+		p.account.current.origin = server.URL
+		out, e := p.ListModels(testContext(t), nil, nil)
+		require.Nil(t, e)
+		require.Equal(t, []string{"/v3/config"}, paths)
+		require.Len(t, out.Data, 2)
+		require.Equal(t, "codebuddy/deepseek-v4.1-flash", out.Data[0].ID)
+	})
+
+	t.Run("domestic falls back to v3 config on 404", func(t *testing.T) {
+		var paths []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			if r.URL.Path == "/v2/enterprises/personal/models" {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error_msg":"404 Route Not Found"}`)
+				return
+			}
+			require.Equal(t, "/v3/config", r.URL.Path)
+			fmt.Fprint(w, `{"code":0,"data":{"models":[{"id":"fallback-model"}]}}`)
+		}))
+		defer server.Close()
+		p := testProvider(t, schemas.CodeBuddy, server.URL+"/v2")
+		p.account.current.international = false
+		p.account.current.origin = server.URL
+		out, e := p.ListModels(testContext(t), nil, nil)
+		require.Nil(t, e)
+		require.Equal(t, []string{"/v2/enterprises/personal/models", "/v3/config"}, paths)
+		require.Len(t, out.Data, 1)
+		require.Equal(t, "codebuddy/fallback-model", out.Data[0].ID)
+	})
+}
+
+func TestLocalAccountCodeBuddyInternationalChatWire(t *testing.T) {
+	var seenReqIDs []string
+	var seenMsgIDs []string
+	var capturedBodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v2/chat/completions", r.URL.Path)
+		require.NotEmpty(t, r.Header.Get("X-Conversation-ID"))
+		reqID := r.Header.Get("X-Conversation-Request-ID")
+		msgID := r.Header.Get("X-Conversation-Message-ID")
+		require.NotEmpty(t, reqID)
+		require.NotEmpty(t, msgID)
+		seenReqIDs = append(seenReqIDs, reqID)
+		seenMsgIDs = append(seenMsgIDs, msgID)
+
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		capturedBodies = append(capturedBodies, body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, chatSSE)
+	}))
+	defer server.Close()
+
+	p := testProvider(t, schemas.CodeBuddy, server.URL+"/v2")
+	p.account.current.international = true
+	p.account.current.origin = server.URL
+
+	// 1. User-only request prepends leading system message without mutating caller input.
+	req1 := &schemas.BifrostChatRequest{
+		Provider: schemas.CodeBuddy,
+		Model:    "deepseek-v4.1-flash",
+		Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}}},
+	}
+	_, e := p.ChatCompletion(testContext(t), schemas.Key{}, req1)
+	require.Nil(t, e)
+	require.Len(t, req1.Input, 1)
+	msgs1 := capturedBodies[0]["messages"].([]any)
+	require.Len(t, msgs1, 2)
+	require.Equal(t, "system", msgs1[0].(map[string]any)["role"])
+	require.Equal(t, defaultCodeBuddySystemPrompt, msgs1[0].(map[string]any)["content"])
+	require.Equal(t, "user", msgs1[1].(map[string]any)["role"])
+
+	// 2. Leading developer message converts to system (and applies compat rewrite) without mutating caller input.
+	req2 := &schemas.BifrostChatRequest{
+		Provider: schemas.CodeBuddy,
+		Model:    "deepseek-v4.1-flash",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleDeveloper, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("You are Claude Code, Anthropic's official CLI for Claude.")}},
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+	_, e = p.ChatCompletion(testContext(t), schemas.Key{}, req2)
+	require.Nil(t, e)
+	require.Equal(t, schemas.ChatMessageRoleDeveloper, req2.Input[0].Role)
+	msgs2 := capturedBodies[1]["messages"].([]any)
+	require.Len(t, msgs2, 2)
+	require.Equal(t, "system", msgs2[0].(map[string]any)["role"])
+	require.Contains(t, msgs2[0].(map[string]any)["content"], "interactive software engineering assistant")
+
+	// 3. Existing leading system message does not duplicate system message.
+	req3 := &schemas.BifrostChatRequest{
+		Provider: schemas.CodeBuddy,
+		Model:    "deepseek-v4.1-flash",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("Keep exact")}},
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+	}
+	_, e = p.ChatCompletion(testContext(t), schemas.Key{}, req3)
+	require.Nil(t, e)
+	msgs3 := capturedBodies[2]["messages"].([]any)
+	require.Len(t, msgs3, 2)
+	require.Equal(t, "Keep exact", msgs3[0].(map[string]any)["content"])
+
+	// 4. compat: false still ensures leading system message without rewriting text.
+	p.compat = false
+	req4 := &schemas.BifrostChatRequest{
+		Provider: schemas.CodeBuddy,
+		Model:    "deepseek-v4.1-flash",
+		Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}}},
+	}
+	_, e = p.ChatCompletion(testContext(t), schemas.Key{}, req4)
+	require.Nil(t, e)
+	msgs4 := capturedBodies[3]["messages"].([]any)
+	require.Len(t, msgs4, 2)
+	require.Equal(t, "system", msgs4[0].(map[string]any)["role"])
+
+	require.Len(t, seenReqIDs, 4)
+	require.NotEqual(t, seenReqIDs[0], seenReqIDs[1])
+	require.NotEqual(t, seenMsgIDs[0], seenMsgIDs[1])
+
+	// 5. apiError extracts CodeBuddy msg and numeric code, keeping 11128 special-cased.
+	resp11158 := fasthttp.AcquireResponse()
+	defer fasthttp.ReleaseResponse(resp11158)
+	resp11158.SetStatusCode(fasthttp.StatusBadRequest)
+	resp11158.SetBodyString(`{"code":11158,"msg":"model [gpt-5.4] is not allowed for user type [personal_free_user]"}`)
+	err11158 := p.apiError(resp11158)
+	require.Equal(t, "model [gpt-5.4] is not allowed for user type [personal_free_user]", err11158.Error.Message)
+	require.NotNil(t, err11158.Error.Code)
+	require.Equal(t, "11158", *err11158.Error.Code)
+
+	resp11128 := fasthttp.AcquireResponse()
+	defer fasthttp.ReleaseResponse(resp11128)
+	resp11128.SetStatusCode(fasthttp.StatusBadRequest)
+	resp11128.SetBodyString(`{"code":11128,"msg":"request illegal"}`)
+	err11128 := p.apiError(resp11128)
+	require.Equal(t, "request illegal", err11128.Error.Message)
+	require.NotNil(t, err11128.Error.Code)
+	require.Equal(t, "upstream_rejected_11128", *err11128.Error.Code)
+}
+
+func BenchmarkLocalAccountCodeBuddyInternationalRequest(b *testing.B) {
+	p := &Provider{compat: true}
+	withSys := &openai.OpenAIChatRequest{Messages: []openai.OpenAIMessage{
+		{Role: schemas.ChatMessageRoleSystem, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("You are a helpful assistant.")}},
+		{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+	}}
+	withoutSys := &openai.OpenAIChatRequest{Messages: []openai.OpenAIMessage{
+		{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+	}}
+	b.Run("with_system", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			copy := *withSys
+			p.internationalChatRequest(&copy)
+		}
+	})
+	b.Run("missing_system", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			copy := *withoutSys
+			p.internationalChatRequest(&copy)
+		}
+	})
+}

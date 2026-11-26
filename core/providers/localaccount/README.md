@@ -59,6 +59,8 @@ provider-owned manager keyed by RequestID (collision-suffixed). Stream
 finalization deletes the entry on success, error and cancellation. No new stream
 state is stored in BifrostContext, and requests without tools skip these hooks.
 
+CodeBuddy International (`www.codebuddy.ai`) routing, `/v3/config` model discovery, leading `system` normalization, and per-request `X-Conversation-*` headers add zero retained caches beyond the two scalar fields (`origin`, `international`) on the single active `session`. Measured on 2026-11-26 (`-benchmem -count=3`), medians before/after were: `BenchmarkLocalAccountCredentialHit` 38.43/38.32 ns/op (0/0 allocs/op), `BenchmarkLocalAccountCompatibility/false` 11.50/8.215 ns/op (0/0 allocs/op), and `BenchmarkLocalAccountCompatibility/true` 6138/6291 ns/op (0/0 allocs/op). `BenchmarkLocalAccountCodeBuddyInternationalRequest` measured 6274 ns/op (0 B/op, 0 allocs/op) when a leading system message is present and 6303 ns/op (144 B/op, 3 allocs/op) when prepending a default system message; ordinary providers and domestic CodeBuddy requests with existing system messages pay zero extra allocations.
+
 To reproduce:
 
 ```bash

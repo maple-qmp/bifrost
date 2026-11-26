@@ -23,6 +23,7 @@ const deepSeekHarnessGUIOpening = "You are interacting with the user through the
 const deepSeekHarnessOpening = "You are an AI agent powered by DeepSeek Harness."
 const guiDoubleQuotedTerms = `"this page", "this GUI", or "this app"`
 const guiSingleQuotedTerms = `'this page', 'this GUI', or 'this app'`
+const defaultCodeBuddySystemPrompt = "You are a helpful assistant."
 
 func removeDeepSeekHarnessOpening(s string) string {
 	if rest, ok := strings.CutPrefix(s, deepSeekHarnessOpening+"\r\n"); ok && rest != "" {
@@ -86,9 +87,39 @@ func rewriteSystem(s string) string {
 }
 
 func (p *Provider) chatRequest(r *openai.OpenAIChatRequest) *openai.OpenAIChatRequest {
+	return p.prepareChatRequest(r, false)
+}
+
+func (p *Provider) internationalChatRequest(r *openai.OpenAIChatRequest) *openai.OpenAIChatRequest {
+	return p.prepareChatRequest(r, true)
+}
+
+func (p *Provider) prepareChatRequest(r *openai.OpenAIChatRequest, requireSystem bool) *openai.OpenAIChatRequest {
 	// Converters own their output; cloning content here also protects caller-owned history.
+	copied := false
+	if requireSystem {
+		for i, m := range r.Messages {
+			if m.Role != schemas.ChatMessageRoleDeveloper {
+				continue
+			}
+			if !copied {
+				r.Messages = append([]openai.OpenAIMessage(nil), r.Messages...)
+				copied = true
+			}
+			r.Messages[i].Role = schemas.ChatMessageRoleSystem
+		}
+		if len(r.Messages) == 0 || r.Messages[0].Role != schemas.ChatMessageRoleSystem {
+			prepended := make([]openai.OpenAIMessage, 0, len(r.Messages)+1)
+			prepended = append(prepended, openai.OpenAIMessage{
+				Role:    schemas.ChatMessageRoleSystem,
+				Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr(defaultCodeBuddySystemPrompt)},
+			})
+			prepended = append(prepended, r.Messages...)
+			r.Messages = prepended
+			copied = true
+		}
+	}
 	if p.compat {
-		copied := false
 		for i, m := range r.Messages {
 			if m.Role != schemas.ChatMessageRoleSystem || m.Content == nil {
 				continue

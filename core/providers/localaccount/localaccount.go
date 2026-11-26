@@ -2,11 +2,13 @@ package localaccount
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +30,7 @@ type Provider struct {
 	logger                  schemas.Logger
 	client, streamingClient *fasthttp.Client
 	network                 schemas.NetworkConfig
+	customBaseURL           bool
 	account                 *Manager
 	compat                  bool
 	modelMu                 sync.Mutex
@@ -55,6 +58,7 @@ func NewProvider(kind schemas.ModelProvider, cfg *schemas.ProviderConfig, logger
 		return nil, err
 	}
 	n := cfg.NetworkConfig
+	customBaseURL := strings.TrimSpace(n.BaseURL) != ""
 	if n.BaseURL == "" {
 		if kind == schemas.ChatGPT {
 			n.BaseURL = resource
@@ -69,7 +73,7 @@ func NewProvider(kind schemas.ModelProvider, cfg *schemas.ProviderConfig, logger
 	c = providerUtils.ConfigureTLS(c, n, logger)
 	streaming := providerUtils.BuildStreamingClient(c)
 	streaming.MaxResponseBodySize = 0
-	return &Provider{kind: kind, logger: logger, client: c, streamingClient: streaming, network: n, account: manager, compat: ac.PromptCompat == nil || *ac.PromptCompat}, nil
+	return &Provider{kind: kind, logger: logger, client: c, streamingClient: streaming, network: n, customBaseURL: customBaseURL, account: manager, compat: ac.PromptCompat == nil || *ac.PromptCompat}, nil
 }
 
 func (p *Provider) GetProviderKey() schemas.ModelProvider { return p.kind }
@@ -86,19 +90,82 @@ func (p *Provider) InvalidateModels() {
 	p.modelMu.Unlock()
 }
 
-func (p *Provider) auth(ctx context.Context) (map[string]string, *schemas.BifrostError) {
+func (p *Provider) apiBaseURL(s *session) string {
+	if !p.customBaseURL && p.kind == schemas.CodeBuddy && s != nil && s.origin != "" {
+		return s.origin + "/v2"
+	}
+	return p.network.BaseURL
+}
+
+func (p *Provider) buddyOrigin(s *session) string {
+	if !p.customBaseURL && s != nil && s.origin != "" {
+		return s.origin
+	}
+	return strings.TrimSuffix(p.network.BaseURL, "/v2")
+}
+
+func (p *Provider) authSession(ctx context.Context) (*session, map[string]string, *schemas.BifrostError) {
 	s, err := p.account.authorize(ctx)
 	if err != nil {
 		e := providerUtils.NewConfigurationError(err.Error())
 		e.AllowFallbacks = schemas.Ptr(false)
-		return nil, e
+		return nil, nil, e
 	}
 	h := maps.Clone(s.headers)
 	if h == nil {
 		h = make(map[string]string, 1)
 	}
 	h["Authorization"] = "Bearer " + s.token
-	return h, nil
+	return s, h, nil
+}
+
+func (p *Provider) auth(ctx context.Context) (map[string]string, *schemas.BifrostError) {
+	_, h, e := p.authSession(ctx)
+	return h, e
+}
+
+func codeBuddyHexID() string {
+	id := uuid.New()
+	return hex.EncodeToString(id[:])
+}
+
+func addCodeBuddyConversationHeaders(h map[string]string) {
+	if h["X-Conversation-ID"] == "" {
+		h["X-Conversation-ID"] = uuid.NewString()
+	}
+	if h["X-Conversation-Request-ID"] == "" {
+		h["X-Conversation-Request-ID"] = codeBuddyHexID()
+	}
+	if h["X-Conversation-Message-ID"] == "" {
+		h["X-Conversation-Message-ID"] = codeBuddyHexID()
+	}
+}
+
+func (p *Provider) fetchModelsResponse(ctx *schemas.BifrostContext, endpoint string, s *session) (int, []byte, *schemas.BifrostError) {
+	req := fasthttp.AcquireRequest()
+	defer fasthttp.ReleaseRequest(req)
+	resp := fasthttp.AcquireResponse()
+	defer fasthttp.ReleaseResponse(resp)
+	req.SetRequestURI(endpoint)
+	req.Header.SetMethod("GET")
+	providerUtils.SetExtraHeaders(ctx, req, p.network.ExtraHeaders, nil)
+	for k, v := range s.headers {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	_, requestErr, wait := providerUtils.MakeRequestWithContext(ctx, p.client, req, resp)
+	defer wait()
+	if requestErr != nil {
+		return 0, nil, requestErr
+	}
+	status := resp.StatusCode()
+	if status != 200 {
+		return status, nil, p.apiError(resp)
+	}
+	if len(resp.Body()) > maxAuthBytes {
+		return status, nil, providerUtils.NewBifrostOperationError("invalid model catalog", nil)
+	}
+	return status, append([]byte(nil), resp.Body()...), nil
 }
 
 func (p *Provider) ListModels(ctx *schemas.BifrostContext, _ []schemas.Key, request *schemas.BifrostListModelsRequest) (*schemas.BifrostListModelsResponse, *schemas.BifrostError) {
@@ -113,28 +180,22 @@ func (p *Provider) ListModels(ctx *schemas.BifrostContext, _ []schemas.Key, requ
 		copy.Data = append([]schemas.Model(nil), p.models.Data...)
 		return &copy, nil
 	}
-	req := fasthttp.AcquireRequest()
-	defer fasthttp.ReleaseRequest(req)
-	resp := fasthttp.AcquireResponse()
-	defer fasthttp.ReleaseResponse(resp)
-	path := "/models"
+	endpoint := p.network.BaseURL + "/models"
 	if p.kind == schemas.CodeBuddy {
-		path = "/enterprises/personal/models"
+		if s.international {
+			endpoint = p.buddyOrigin(s) + "/v3/config"
+		} else {
+			endpoint = p.apiBaseURL(s) + "/enterprises/personal/models"
+		}
 	}
-	req.SetRequestURI(p.network.BaseURL + path)
-	req.Header.SetMethod("GET")
-	providerUtils.SetExtraHeaders(ctx, req, p.network.ExtraHeaders, nil)
-	for k, v := range s.headers {
-		req.Header.Set(k, v)
-	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
-	_, requestErr, wait := providerUtils.MakeRequestWithContext(ctx, p.client, req, resp)
-	defer wait()
-	if requestErr != nil {
-		return nil, requestErr
-	}
-	if resp.StatusCode() != 200 {
-		return nil, p.apiError(resp)
+	status, rawBody, apiErr := p.fetchModelsResponse(ctx, endpoint, s)
+	if apiErr != nil {
+		if p.kind == schemas.CodeBuddy && !s.international && status == fasthttp.StatusNotFound {
+			_, rawBody, apiErr = p.fetchModelsResponse(ctx, p.buddyOrigin(s)+"/v3/config", s)
+		}
+		if apiErr != nil {
+			return nil, apiErr
+		}
 	}
 	var body struct {
 		Data   json.RawMessage `json:"data"`
@@ -143,7 +204,7 @@ func (p *Provider) ListModels(ctx *schemas.BifrostContext, _ []schemas.Key, requ
 		} `json:"models"`
 		Code int `json:"code"`
 	}
-	if len(resp.Body()) > maxAuthBytes || sonic.Unmarshal(resp.Body(), &body) != nil {
+	if sonic.Unmarshal(rawBody, &body) != nil {
 		return nil, providerUtils.NewBifrostOperationError("invalid model catalog", nil)
 	}
 	var entries []struct {
@@ -199,8 +260,17 @@ func (p *Provider) apiError(resp *fasthttp.Response) *schemas.BifrostError {
 	if p.kind == schemas.ChatGPT {
 		e.AllowFallbacks = schemas.Ptr(false)
 	}
-	if p.kind == schemas.CodeBuddy && providerUtils.GetJSONField(resp.Body(), "code").Int() == 11128 {
-		e.Error.Code = schemas.Ptr("upstream_rejected_11128")
+	if p.kind == schemas.CodeBuddy {
+		if msg := providerUtils.GetJSONField(resp.Body(), "msg"); msg.Type == gjson.String && msg.Str != "" {
+			e.Error.Message = msg.Str
+		}
+		if code := providerUtils.GetJSONField(resp.Body(), "code"); code.Exists() {
+			if code.Int() == 11128 {
+				e.Error.Code = schemas.Ptr("upstream_rejected_11128")
+			} else if code.Int() != 0 && (e.Error.Code == nil || *e.Error.Code == "") {
+				e.Error.Code = schemas.Ptr(strconv.FormatInt(code.Int(), 10))
+			}
+		}
 	}
 	return e
 }
@@ -338,12 +408,17 @@ func (p *Provider) chatStream(ctx *schemas.BifrostContext, hook schemas.PostHook
 	if r == nil || r.Input == nil {
 		return nil, providerUtils.NewBifrostBadRequestError("account inference requires input")
 	}
-	h, e := p.auth(ctx)
+	s, h, e := p.authSession(ctx)
 	if e != nil {
 		return nil, e
 	}
+	addCodeBuddyConversationHeaders(h)
+	postReq := p.chatRequest
+	if s.international {
+		postReq = p.internationalChatRequest
+	}
 	ctx.SetValue(schemas.BifrostContextKeyUseRawRequestBody, false)
-	return openai.HandleOpenAIChatCompletionStreaming(ctx, p.streamingClient, p.network.BaseURL+"/chat/completions", r, h, p.network.ExtraHeaders, p.network.StreamIdleTimeoutInSeconds, false, false, p.kind, hook, nil, nil, p.apiError, p.chatRequest, nil, nil, p.logger, final)
+	return openai.HandleOpenAIChatCompletionStreaming(ctx, p.streamingClient, p.apiBaseURL(s)+"/chat/completions", r, h, p.network.ExtraHeaders, p.network.StreamIdleTimeoutInSeconds, false, false, p.kind, hook, nil, nil, p.apiError, postReq, nil, nil, p.logger, final)
 }
 
 func identityHook(_ *schemas.BifrostContext, r *schemas.BifrostResponse, e *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {

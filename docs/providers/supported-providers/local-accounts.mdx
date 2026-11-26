@@ -26,7 +26,7 @@ Sign in to the CodeBuddy desktop application on the same computer, then click **
 - Linux: `$XDG_DATA_HOME/CodeBuddyExtension/Data/Public/auth`, defaulting to `~/.local/share/...`
 - Windows: `%LOCALAPPDATA%/CodeBuddyExtension/Data/Public/auth`
 
-You can specify a credential file in the account panel. Bifrost refreshes expired tokens, preserving unknown desktop credential fields. If the desktop app changes the file during refresh, Bifrost refuses to overwrite it; retry **Detect account**. **Disconnect** disables Bifrost's account connection without deleting desktop credentials.
+You can specify a credential file in the account panel. Bifrost routes domestic (`www.codebuddy.cn` / `copilot.tencent.com`) and international (`www.codebuddy.ai`) accounts automatically to their matching upstream origins (using `/v3/config` for international model discovery and ensuring a leading `system` message for international chat requests) and ignores archived logout backup `.info` files during desktop discovery. Bifrost refreshes expired tokens, preserving unknown desktop credential fields. If the desktop app changes the file during refresh, Bifrost refuses to overwrite it; retry **Detect account**. **Disconnect** disables Bifrost's account connection without deleting desktop credentials.
 
 **System prompt compatibility** defaults to enabled. It applies AI-Proxy's fingerprint, billing-header, security-term and client-brand compatibility rules only to system text in the final CodeBuddy request. User messages, assistant history and tool results remain unchanged. Disable it in the account panel when it is not needed. Upstream error `11128` is classified as `upstream_rejected_11128`; Bifrost does not guarantee that compatibility changes prevent upstream rejection.
 
