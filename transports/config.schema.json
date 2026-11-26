@@ -5478,7 +5478,9 @@
       "additionalProperties": false,
       "properties": {
         "credential_file": { "type": "string", "description": "Local account credential file; defaults to Bifrost's accounts directory for ChatGPT and desktop discovery for CodeBuddy." },
-        "prompt_compat": { "type": "boolean", "default": true, "description": "Apply CodeBuddy system prompt compatibility rules." }
+        "prompt_compat": { "type": "boolean", "default": true, "description": "Apply CodeBuddy system prompt compatibility rules." },
+        "auto_checkin": { "type": "boolean", "default": false, "description": "Enable daily automatic check-in for CodeBuddy." },
+        "checkin_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "default": "09:00", "description": "Local daily check-in time in HH:MM 24-hour format for CodeBuddy." }
       }
     },
     "warp_config": {

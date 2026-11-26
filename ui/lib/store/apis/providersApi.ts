@@ -189,14 +189,19 @@ export const providersApi = baseApi.injectEndpoints({
 		}),
 		providerAccountAction: builder.mutation<
 			AccountStatus & { session_id?: string; url?: string },
-			{ provider: string; action: "login" | "connect" | "detect" | "callback" | "disconnect"; session_id?: string; url?: string }
+			{
+				provider: string;
+				action: "login" | "connect" | "detect" | "callback" | "disconnect" | "credits" | "checkin";
+				session_id?: string;
+				url?: string;
+			}
 		>({
 			query: ({ provider, action, ...body }) => ({
 				url: `/providers/${provider}/account${action === "disconnect" ? "" : `/${action}`}`,
 				method: action === "disconnect" ? "DELETE" : "POST",
 				body,
 			}),
-			invalidatesTags: ["Providers", "Models"],
+			invalidatesTags: (result, error, arg) => (arg.action === "credits" || arg.action === "checkin" ? [] : ["Providers", "Models"]),
 		}),
 
 		// Get all providers
@@ -590,11 +595,36 @@ export const {
 	useStartGithubCopilotSignInMutation,
 	usePollGithubCopilotSignInMutation,
 } = providersApi;
+export interface CodeBuddyCredits {
+	remain: number;
+	used: number;
+	total: number;
+	unlimited?: boolean;
+	enterprise?: boolean;
+	expiring?: number;
+	earliest_exp?: string;
+	packages?: number;
+	updated_at?: number;
+	error?: string;
+}
+
+export interface CodeBuddyCheckinStatus {
+	auto_enabled?: boolean;
+	checkin_time?: string;
+	last_date?: string;
+	last_status?: "checked_in" | "already_checked_in" | "failed" | string;
+	last_message?: string;
+	last_run_at?: number;
+	next_run_at?: number;
+}
+
 export interface AccountStatus {
 	connected: boolean;
 	identity?: string;
 	expires_at?: number;
 	login_state?: string;
 	error?: string;
+	credits?: CodeBuddyCredits;
+	checkin?: CodeBuddyCheckinStatus;
 }
 export const { useGetProviderAccountQuery, useProviderAccountActionMutation } = providersApi;

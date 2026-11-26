@@ -45,11 +45,38 @@ var credentialMutation sync.Mutex
 
 // AccountStatus is safe to send to the management UI.
 type AccountStatus struct {
-	Connected  bool   `json:"connected"`
-	Identity   string `json:"identity,omitempty"`
-	ExpiresAt  int64  `json:"expires_at,omitempty"`
-	LoginState string `json:"login_state,omitempty"`
-	Error      string `json:"error,omitempty"`
+	Connected  bool           `json:"connected"`
+	Identity   string         `json:"identity,omitempty"`
+	ExpiresAt  int64          `json:"expires_at,omitempty"`
+	LoginState string         `json:"login_state,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Credits    *CreditQuota   `json:"credits,omitempty"`
+	Checkin    *CheckinStatus `json:"checkin,omitempty"`
+}
+
+// CreditQuota summarizes remaining CodeBuddy account credits without exposing tokens.
+type CreditQuota struct {
+	Remain      int64  `json:"remain"`
+	Used        int64  `json:"used"`
+	Total       int64  `json:"total"`
+	Unlimited   bool   `json:"unlimited,omitempty"`
+	Enterprise  bool   `json:"enterprise,omitempty"`
+	Expiring    int64  `json:"expiring,omitempty"`
+	EarliestExp string `json:"earliest_exp,omitempty"`
+	Packages    int    `json:"packages,omitempty"`
+	UpdatedAt   int64  `json:"updated_at,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+// CheckinStatus summarizes the CodeBuddy daily check-in configuration and latest run.
+type CheckinStatus struct {
+	AutoEnabled bool   `json:"auto_enabled,omitempty"`
+	CheckinTime string `json:"checkin_time,omitempty"`
+	LastDate    string `json:"last_date,omitempty"`
+	LastStatus  string `json:"last_status,omitempty"`
+	LastMessage string `json:"last_message,omitempty"`
+	LastRunAt   int64  `json:"last_run_at,omitempty"`
+	NextRunAt   int64  `json:"next_run_at,omitempty"`
 }
 
 type credential struct {
@@ -65,6 +92,7 @@ type credential struct {
 type session struct {
 	token         string
 	headers       map[string]string
+	uid           string
 	identity      string
 	expires       int64
 	source        string
@@ -75,16 +103,26 @@ type session struct {
 
 // Manager owns one credential and at most one pending login. No tokens reach config.json.
 type Manager struct {
-	modelsDirty bool
-	nextCheck   time.Time
-	mu          sync.Mutex
-	kind        schemas.ModelProvider
-	path, root  string
-	http        *http.Client
-	current     *session
-	disabled    bool
-	login       *loginSession
-	status      AccountStatus
+	modelsDirty         bool
+	nextCheck           time.Time
+	mu                  sync.Mutex
+	billingMu           sync.Mutex
+	kind                schemas.ModelProvider
+	path, root          string
+	billingBaseOverride string
+	http                *http.Client
+	current             *session
+	disabled            bool
+	login               *loginSession
+	status              AccountStatus
+	credits             *CreditQuota
+	autoCheckin         bool
+	checkinTime         string
+	checkinHour         int
+	checkinMinute       int
+	checkinState        checkinRecord
+	checkinCancel       context.CancelFunc
+	checkinWG           sync.WaitGroup
 }
 
 func newManager(kind schemas.ModelProvider, cfg schemas.LocalAccountConfig, hc *http.Client) (*Manager, error) {
@@ -108,6 +146,15 @@ func newManager(kind schemas.ModelProvider, cfg schemas.LocalAccountConfig, hc *
 		path = filepath.Join(root, "chatgpt.json")
 	}
 	m := &Manager{kind: kind, path: path, root: root, http: hc}
+	if kind == schemas.CodeBuddy {
+		m.autoCheckin = cfg.AutoCheckin != nil && *cfg.AutoCheckin
+		h, min, norm, err := schemas.ParseLocalAccountCheckinTime(cfg.CheckinTime)
+		if err != nil {
+			h, min, norm = 9, 0, schemas.DefaultLocalAccountCheckinTime
+		}
+		m.checkinHour, m.checkinMinute, m.checkinTime = h, min, norm
+		m.loadCheckinRecord()
+	}
 	_, err := os.Stat(filepath.Join(root, string(kind)+".disconnected"))
 	m.disabled = err == nil
 	return m, nil
@@ -565,7 +612,7 @@ func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
 		modified = info.ModTime()
 	}
 	m.nextCheck = time.Now().Add(5 * time.Second)
-	return &session{token: a.Access, headers: headers, identity: fmt.Sprintf("%x", hash[:8]), expires: a.Expires, source: path, modified: modified, origin: origin, international: international}, nil
+	return &session{token: a.Access, headers: headers, uid: headers["X-User-Id"], identity: fmt.Sprintf("%x", hash[:8]), expires: a.Expires, source: path, modified: modified, origin: origin, international: international}, nil
 }
 
 // Status reads persisted state without making upstream calls.
@@ -595,6 +642,13 @@ func (m *Manager) Status() AccountStatus {
 		if m.login.err != "" {
 			status.Error = m.login.err
 		}
+	}
+	if m.kind == schemas.CodeBuddy {
+		if !m.disabled && m.credits != nil {
+			cp := *m.credits
+			status.Credits = &cp
+		}
+		status.Checkin = m.checkinStatusLocked(time.Now())
 	}
 	return status
 }
@@ -630,6 +684,7 @@ func (m *Manager) Disconnect() error {
 	m.disabled = true
 	m.modelsDirty = false
 	m.current = nil
+	m.credits = nil
 	m.status = AccountStatus{}
 	if m.login != nil {
 		m.login.cancel()

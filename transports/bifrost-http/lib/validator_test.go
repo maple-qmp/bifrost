@@ -4303,6 +4303,7 @@ func TestValidateConfigSchema_MCPOpenAPIClient(t *testing.T) {
 func TestLocalAccountConfigSchema(t *testing.T) {
 	for _, config := range []string{
 		`{"providers":{"chatgpt":{},"codebuddy":{"local_account_config":{"credential_file":"/tmp/account.info","prompt_compat":false}}}}`,
+		`{"providers":{"codebuddy":{"local_account_config":{"auto_checkin":true,"checkin_time":"08:30"}}}}`,
 		`{"providers":{"chatgpt":{"keys":[]}}}`,
 		`{"providers":{"chatgpt":{"keys":null}}}`,
 		`{"providers":{"chatgpt":{"custom_provider_config":{"base_provider_type":"openai","is_key_less":true}}}}`,
@@ -4310,6 +4311,9 @@ func TestLocalAccountConfigSchema(t *testing.T) {
 		if err := ValidateConfigSchema([]byte(config), loadLocalSchema(t)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := ValidateConfigSchema([]byte(`{"providers":{"codebuddy":{"local_account_config":{"checkin_time":"25:99"}}}}`), loadLocalSchema(t)); err == nil {
+		t.Fatal("expected invalid checkin_time to fail schema validation")
 	}
 }
 

@@ -77,10 +77,23 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		err = manager.CompleteLogin(payload.SessionID, payload.URL)
 		p.InvalidateModels()
 		result = manager.Status()
+	case strings.HasSuffix(path, "/credits"):
+		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, err = manager.RefreshCredits(authCtx)
+		result = manager.Status()
+	case strings.HasSuffix(path, "/checkin"):
+		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, err = manager.Checkin(authCtx)
+		result = manager.Status()
 	default:
 		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		err = manager.Detect(authCtx)
+		if err == nil && p.GetProviderKey() == schemas.CodeBuddy {
+			_, _ = manager.RefreshCredits(authCtx)
+		}
 		p.InvalidateModels()
 		result = manager.Status()
 	}

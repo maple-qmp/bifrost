@@ -51,7 +51,7 @@ Account providers do not accept API keys. Add the providers using the dashboard 
 }
 ```
 
-`local_account_config.credential_file` overrides the credential file. Leave it unset for Bifrost-managed ChatGPT credentials or CodeBuddy desktop discovery. Tokens are stored outside configuration exports. Bifrost-owned account directories use mode `0700` and files use `0600` on Unix. CodeBuddy refresh writes use atomic replacement and preserve the desktop file's other fields.
+`local_account_config.credential_file` overrides the credential file. Leave it unset for Bifrost-managed ChatGPT credentials or CodeBuddy desktop discovery. Set `local_account_config.auto_checkin` to `true` and `local_account_config.checkin_time` (default `"09:00"`, local 24-hour `HH:MM`) to enable daily automatic CodeBuddy check-in. Tokens are stored outside configuration exports. Bifrost-owned account directories use mode `0700` and files use `0600` on Unix. CodeBuddy refresh writes use atomic replacement and preserve the desktop file's other fields.
 
 ## Send requests
 
@@ -71,11 +71,13 @@ The following endpoints use the ordinary provider management authentication and 
 
 | Method | Path | Behavior |
 | --- | --- | --- |
-| GET | `/api/providers/{provider}/account` | Read connected state, opaque identity, expiry, login state and safe error text |
+| GET | `/api/providers/{provider}/account` | Read connected state, opaque identity, expiry, login state, cached CodeBuddy credits/check-in status and safe error text |
 | POST | `/api/providers/chatgpt/account/login` | Start OAuth; returns `session_id` and authorization `url` |
 | POST | `/api/providers/chatgpt/account/callback` | Submit `{ "session_id": "...", "url": "<complete callback URL>" }` |
 | POST | `/api/providers/{provider}/account/connect` | Connect existing local credentials |
 | POST | `/api/providers/{provider}/account/detect` | Re-read and refresh local credentials |
+| POST | `/api/providers/codebuddy/account/credits` | Refresh remaining CodeBuddy credits/quota |
+| POST | `/api/providers/codebuddy/account/checkin` | Run a CodeBuddy daily check-in and refresh credits |
 | DELETE | `/api/providers/{provider}/account` | Disconnect the Bifrost account connection |
 
 Model discovery is cached per account for five minutes, with at most 4,096 entries. Connection changes invalidate the cache and refresh Bifrost's shared model catalog. Account status and login endpoints never return access tokens, refresh tokens, or ID tokens.

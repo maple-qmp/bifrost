@@ -953,8 +953,48 @@ type WebSocketCapableProvider interface {
 type LocalAccountConfig struct {
 	CredentialFile string `json:"credential_file,omitempty"`
 	PromptCompat   *bool  `json:"prompt_compat,omitempty"`
+	AutoCheckin    *bool  `json:"auto_checkin,omitempty"`
+	CheckinTime    string `json:"checkin_time,omitempty"`
 	// DataDir is supplied by the host and is never exported.
 	DataDir string `json:"-"`
+}
+
+// DefaultLocalAccountCheckinTime is the default local daily check-in time (HH:MM).
+const DefaultLocalAccountCheckinTime = "09:00"
+
+// ParseLocalAccountCheckinTime parses a 24-hour HH:MM check-in time string.
+// An empty string resolves to DefaultLocalAccountCheckinTime.
+func ParseLocalAccountCheckinTime(value string) (hour, minute int, normalized string, err error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 9, 0, DefaultLocalAccountCheckinTime, nil
+	}
+	if len(trimmed) != 5 || trimmed[2] != ':' {
+		return 0, 0, "", fmt.Errorf("checkin_time must be in HH:MM 24-hour format")
+	}
+	for _, idx := range []int{0, 1, 3, 4} {
+		if trimmed[idx] < '0' || trimmed[idx] > '9' {
+			return 0, 0, "", fmt.Errorf("checkin_time must be in HH:MM 24-hour format")
+		}
+	}
+	h := int(trimmed[0]-'0')*10 + int(trimmed[1]-'0')
+	m := int(trimmed[3]-'0')*10 + int(trimmed[4]-'0')
+	if h > 23 || m > 59 {
+		return 0, 0, "", fmt.Errorf("checkin_time must be between 00:00 and 23:59")
+	}
+	return h, m, trimmed, nil
+}
+
+// ValidateLocalAccountConfig validates local account provider settings.
+func ValidateLocalAccountConfig(cfg *LocalAccountConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if strings.ContainsAny(cfg.CredentialFile, "\r\n\x00") {
+		return fmt.Errorf("credential_file must be a valid local file path")
+	}
+	_, _, _, err := ParseLocalAccountCheckinTime(cfg.CheckinTime)
+	return err
 }
 
 // IsLocalAccountProvider identifies providers whose credentials are managed outside the key pool.

@@ -260,6 +260,8 @@ func (h *ProviderHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 	r.POST("/api/providers/{provider}/account/login", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/callback", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/detect", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/credits", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/checkin", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.DELETE("/api/providers/{provider}/account", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	// Provider CRUD operations
 	r.GET("/api/providers", lib.ChainMiddlewares(h.listProviders, middlewares...))
@@ -511,6 +513,10 @@ func (h *ProviderHandler) addProvider(ctx *fasthttp.RequestCtx) {
 	// The config-file path validates prompt_cache against config.schema.json; this is the
 	// same contract on the API path, so a TTL the file would reject cannot be stored here
 	// and then rejected by the provider at request time instead.
+	if err := schemas.ValidateLocalAccountConfig(config.LocalAccountConfig); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid local account config: %v", err))
+		return
+	}
 	if err := lib.ValidatePromptCache(config.PromptCache); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid prompt cache config: %v", err))
 		return
@@ -691,6 +697,10 @@ func (h *ProviderHandler) updateProvider(ctx *fasthttp.RequestCtx) {
 	prospective.CustomProviderConfig = payload.CustomProviderConfig
 	if err := lib.ValidateCustomProviderUpdate(prospective, *oldConfigRaw, provider); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid custom provider config: %v", err))
+		return
+	}
+	if err := schemas.ValidateLocalAccountConfig(payload.LocalAccountConfig); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid local account config: %v", err))
 		return
 	}
 	if err := lib.ValidatePromptCache(payload.PromptCache); err != nil {

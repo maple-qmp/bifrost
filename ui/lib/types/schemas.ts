@@ -2107,4 +2107,9 @@ export type RSSFeedFormSchema = z.infer<typeof rssFeedFormSchema>;
 export const localAccountSettingsSchema = z.object({
 	credential_file: z.string().refine((value) => !/[\r\n\0]/.test(value), "Enter a valid local file path"),
 	prompt_compat: z.boolean(),
+	auto_checkin: z.boolean(),
+	checkin_time: z
+		.string()
+		.regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM 24-hour format (e.g. 09:00)")
+		.or(z.literal("")),
 });

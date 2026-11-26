@@ -67,12 +67,16 @@ func NewProvider(kind schemas.ModelProvider, cfg *schemas.ProviderConfig, logger
 		}
 	}
 	n.BaseURL = strings.TrimRight(n.BaseURL, "/")
+	if customBaseURL && kind == schemas.CodeBuddy {
+		manager.billingBaseOverride = strings.TrimSuffix(n.BaseURL, "/v2")
+	}
 	c := &fasthttp.Client{ReadTimeout: time.Duration(n.DefaultRequestTimeoutInSeconds) * time.Second, WriteTimeout: time.Duration(n.DefaultRequestTimeoutInSeconds) * time.Second, MaxConnsPerHost: n.MaxConnsPerHost, MaxIdleConnDuration: time.Duration(n.KeepAliveTimeoutInSeconds) * time.Second, MaxResponseBodySize: maxAuthBytes}
 	c = providerUtils.ConfigureProxy(c, cfg.ProxyConfig, logger)
 	c = providerUtils.ConfigureDialer(c, n.AllowPrivateNetwork)
 	c = providerUtils.ConfigureTLS(c, n, logger)
 	streaming := providerUtils.BuildStreamingClient(c)
 	streaming.MaxResponseBodySize = 0
+	manager.startAutoCheckin()
 	return &Provider{kind: kind, logger: logger, client: c, streamingClient: streaming, network: n, customBaseURL: customBaseURL, account: manager, compat: ac.PromptCompat == nil || *ac.PromptCompat}, nil
 }
 
@@ -829,15 +833,9 @@ func materialize(value any) any {
 	}
 }
 
-// Close releases caches and pending login listeners without disconnecting the stored account.
+// Close releases caches, pending login listeners and background check-in without disconnecting the stored account.
 func (p *Provider) Close() {
-	p.account.mu.Lock()
-	if p.account.login != nil {
-		p.account.login.cancel()
-		p.account.login = nil
-	}
-	p.account.current = nil
-	p.account.mu.Unlock()
+	p.account.close()
 	p.InvalidateModels()
 	p.client.CloseIdleConnections()
 	p.streamingClient.CloseIdleConnections()

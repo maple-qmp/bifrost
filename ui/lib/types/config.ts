@@ -1031,4 +1031,6 @@ export type ProviderStatus = "active" | "error" | "deleted";
 export interface LocalAccountConfig {
 	credential_file?: string;
 	prompt_compat?: boolean;
+	auto_checkin?: boolean;
+	checkin_time?: string;
 }

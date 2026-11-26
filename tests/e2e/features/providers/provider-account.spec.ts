@@ -57,4 +57,54 @@ test.describe("Local provider accounts", () => {
    await expect(page.getByTestId("provider-account-status")).toContainText("Disconnected");
   });
  }
+
+ test("codebuddy displays credits, runs manual check-in, and saves auto check-in settings", async ({ page }) => {
+  let creditsRemain = 1200;
+  let checkinState = { auto_enabled: false, checkin_time: "09:00" } as Record<string, unknown>;
+  const config = {
+   name: "codebuddy",
+   provider_status: "active",
+   network_config: { base_url: "", default_request_timeout_in_seconds: 300, max_retries: 0, retry_backoff_initial: 500, retry_backoff_max: 5000 },
+   concurrency_and_buffer_size: { concurrency: 10, buffer_size: 10 },
+   keys: [],
+  };
+  await page.route("**/api/providers**", async (route) => {
+   const path = new URL(route.request().url()).pathname;
+   if (path.endsWith("/account/credits")) {
+    await route.fulfill({ json: { connected: true, identity: "cb-user", credits: { remain: creditsRemain, used: 300, total: 1500 }, checkin: checkinState } });
+    return;
+   }
+   if (path.endsWith("/account/checkin")) {
+    creditsRemain = 1250;
+    checkinState = { ...checkinState, last_date: "2026-11-27", last_status: "checked_in", last_message: "Checked in" };
+    await route.fulfill({ json: { connected: true, identity: "cb-user", credits: { remain: creditsRemain, used: 300, total: 1550 }, checkin: checkinState } });
+    return;
+   }
+   if (path.endsWith("/account")) {
+    await route.fulfill({ json: { connected: true, identity: "cb-user", credits: { remain: creditsRemain, used: 300, total: 1500 }, checkin: checkinState } });
+    return;
+   }
+   if (path.endsWith("/keys")) {
+    await route.fulfill({ json: { keys: [], total: 0 } });
+    return;
+   }
+   await route.fulfill({ json: path === "/api/providers" ? { providers: [config], total: 1 } : config });
+  });
+  await page.goto("/workspace/providers?provider=codebuddy");
+  await expect(page.getByTestId("provider-account-credits")).toContainText("Remaining 1,200 / 1,500");
+  await page.getByTestId("provider-account-checkin").click();
+  await expect(page.getByTestId("provider-account-credits")).toContainText("Remaining 1,250");
+  await expect(page.getByTestId("provider-account-checkin-status")).toContainText("Checked in");
+
+  await page.getByTestId("provider-account-auto-checkin").click();
+  await page.getByTestId("provider-account-checkin-time").fill("08:30");
+  const saved = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/providers/codebuddy" && request.method() === "PUT");
+  await page.getByTestId("provider-account-save").click();
+  expect((await saved).postDataJSON().local_account_config).toEqual({
+   credential_file: "",
+   prompt_compat: true,
+   auto_checkin: true,
+   checkin_time: "08:30",
+  });
+ });
 });
