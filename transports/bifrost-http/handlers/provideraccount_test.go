@@ -40,6 +40,21 @@ func (a codebuddyTestAccount) GetConfigForProvider(provider schemas.ModelProvide
 	return nil, nil
 }
 
+// GetConfiguredMCPClients lists no MCP clients: this account configures none.
+func (a codebuddyTestAccount) GetConfiguredMCPClients() ([]string, error) {
+	return nil, nil
+}
+
+// GetConfigForMCPClient finds no MCP client: this account configures none.
+func (a codebuddyTestAccount) GetConfigForMCPClient(string) (*schemas.MCPClientConfig, error) {
+	return nil, nil
+}
+
+// GetConfigForMCPClientByName finds no MCP client: this account configures none.
+func (a codebuddyTestAccount) GetConfigForMCPClientByName(string) (*schemas.MCPClientConfig, error) {
+	return nil, nil
+}
+
 func TestLocalAccountRequestBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name, remote, host, origin, site string
@@ -107,7 +122,7 @@ func TestCodeBuddyCreditsAndCheckinEndpoints(t *testing.T) {
 			DataDir:        dataDir,
 		},
 	}
-	cfg := &lib.Config{}
+	cfg := &lib.Config{LiveStore: liveStoreForTest(t)}
 	client, err := bifrost.Init(context.Background(), schemas.BifrostConfig{
 		Account: codebuddyTestAccount{cfg: providerCfg},
 		Logger:  bifrost.NewDefaultLogger(schemas.LogLevelError),
@@ -116,7 +131,9 @@ func TestCodeBuddyCreditsAndCheckinEndpoints(t *testing.T) {
 	defer client.Shutdown()
 
 	r := router.New()
-	NewProviderHandler(&mockModelsManager{}, cfg, client).RegisterRoutes(r)
+	handler, err := NewProviderHandler(&mockProviderManager{}, cfg, client)
+	require.NoError(t, err)
+	handler.RegisterRoutes(r)
 
 	call := func(method, uri string, body []byte) *fasthttp.RequestCtx {
 		var ctx fasthttp.RequestCtx

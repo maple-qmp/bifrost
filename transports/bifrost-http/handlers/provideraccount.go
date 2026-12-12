@@ -58,8 +58,8 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		result = manager.Status()
 	case method == "DELETE":
 		err = manager.Disconnect()
-		if h.inMemoryStore.ModelCatalog != nil {
-			h.inMemoryStore.ModelCatalog.InvalidateLiveProvider(schemas.ModelProvider(name))
+		if h.config != nil && h.config.ModelCatalog != nil {
+			h.config.ModelCatalog.InvalidateLiveProvider(schemas.ModelProvider(name))
 		}
 		p.InvalidateModels()
 		result = manager.Status()
@@ -103,11 +103,11 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 	}
 	if manager.TakeModelRefresh() {
 		p.InvalidateModels()
-		if h.inMemoryStore.ModelCatalog != nil {
-			h.inMemoryStore.ModelCatalog.InvalidateLiveProvider(schemas.ModelProvider(name))
+		if h.config != nil && h.config.ModelCatalog != nil {
+			h.config.ModelCatalog.InvalidateLiveProvider(schemas.ModelProvider(name))
 		}
 		refreshCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		_ = h.modelsManager.RefreshLiveModelsForAllKeys(refreshCtx, schemas.ModelProvider(name))
+		_ = h.manager.RefreshLiveModelsForAllKeys(refreshCtx, schemas.ModelProvider(name))
 		cancel()
 	}
 	data, err := schemas.MarshalSorted(result)
@@ -124,9 +124,9 @@ func (h *ProviderHandler) isNativeAccountProvider(provider schemas.ModelProvider
 	if !schemas.IsLocalAccountProvider(provider) {
 		return false
 	}
-	if h.inMemoryStore == nil {
+	if h.config == nil || h.config.LiveStore == nil {
 		return true
 	}
-	config, err := h.inMemoryStore.GetProviderConfigRaw(provider)
-	return err != nil || config == nil || config.CustomProviderConfig == nil
+	stored, ok := h.config.LiveStore.Collections.Providers.Get(string(provider))
+	return !ok || stored.Config.CustomProviderConfig == nil
 }
