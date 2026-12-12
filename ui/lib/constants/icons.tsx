@@ -454,11 +454,36 @@ export const ProviderIcons = {
 	},
 
 	chatgpt: (props: IconProps): ReactElement => <ProviderIcons.openai {...props} />,
-	codebuddy: ({ size = "md", className = "" }: IconProps) => (
-		<span className={className} style={{ width: resolveSize(size), height: resolveSize(size) }} aria-label="CodeBuddy">
-			CB
-		</span>
-	),
+	codebuddy: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+				aria-label="CodeBuddy"
+			>
+				<title>CodeBuddy</title>
+				<path
+					d="M9.6 6H6.5A3.3 3.3 0 0 0 3.2 9.3V14.7A3.3 3.3 0 0 0 6.5 18H9.6"
+					stroke="currentColor"
+					strokeWidth="2.2"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+				<path
+					d="M13.4 12H17.4A3 3 0 0 0 17.4 6H13.4V18H17.8A3 3 0 0 0 17.8 12H13.4"
+					stroke="currentColor"
+					strokeWidth="2.2"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+			</svg>
+		);
+	},
 	"opencode-go": ({ size = "md", className = "" }: IconProps) => {
 		const resolvedSize = resolveSize(size);
 
