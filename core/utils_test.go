@@ -904,7 +904,7 @@ func BenchmarkLocalAccountKeyRequirement(b *testing.B) {
 }
 
 func TestLocalAccountProviderClassification(t *testing.T) {
-	for _, provider := range []schemas.ModelProvider{schemas.ChatGPT, schemas.CodeBuddy} {
+	for _, provider := range []schemas.ModelProvider{schemas.ChatGPT, schemas.CodeBuddy, schemas.QwenWork} {
 		if !schemas.IsLocalAccountProvider(provider) {
 			t.Fatalf("%s must use local account credentials", provider)
 		}
@@ -915,7 +915,7 @@ func TestLocalAccountProviderClassification(t *testing.T) {
 }
 
 func TestLocalAccountLegacyCustomProviderKeepsKeySelection(t *testing.T) {
-	for _, name := range []schemas.ModelProvider{schemas.ChatGPT, schemas.CodeBuddy} {
+	for _, name := range []schemas.ModelProvider{schemas.ChatGPT, schemas.CodeBuddy, schemas.QwenWork} {
 		if !providerUsesKey(name, &schemas.CustomProviderConfig{BaseProviderType: schemas.OpenAI}) {
 			t.Fatalf("custom %s must continue using OpenAI keys", name)
 		}

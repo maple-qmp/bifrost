@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -971,14 +972,27 @@ type WebSocketCapableProvider interface {
 	WebSocketHeaders(key Key) map[string]string
 }
 
+// CredentialCipher encrypts and decrypts locally stored account credential payloads.
+type CredentialCipher interface {
+	Encrypt(plaintext string) (string, error)
+	Decrypt(ciphertext string) (string, error)
+}
+
 // LocalAccountConfig references credentials managed locally, never embedded tokens.
 type LocalAccountConfig struct {
-	CredentialFile string `json:"credential_file,omitempty"`
-	PromptCompat   *bool  `json:"prompt_compat,omitempty"`
-	AutoCheckin    *bool  `json:"auto_checkin,omitempty"`
-	CheckinTime    string `json:"checkin_time,omitempty"`
-	// DataDir is supplied by the host and is never exported.
-	DataDir string `json:"-"`
+	CredentialFile       string `json:"credential_file,omitempty"`
+	PromptCompat         *bool  `json:"prompt_compat,omitempty"`
+	AutoCheckin          *bool  `json:"auto_checkin,omitempty"`
+	CheckinTime          string `json:"checkin_time,omitempty"`
+	WasmPath             string `json:"wasm_path,omitempty"`
+	WasmPoolSize         int    `json:"wasm_pool_size,omitempty"`
+	ClientVersion        string `json:"client_version,omitempty"`
+	ReleaseVersion       string `json:"release_version,omitempty"`
+	Origin               string `json:"origin,omitempty"`
+	ModelCooldownSeconds int    `json:"model_cooldown_seconds,omitempty"`
+	// DataDir and CredentialCipher are supplied by the host and are never exported.
+	DataDir          string           `json:"-"`
+	CredentialCipher CredentialCipher `json:"-"`
 }
 
 // DefaultLocalAccountCheckinTime is the default local daily check-in time (HH:MM).
@@ -1007,6 +1021,9 @@ func ParseLocalAccountCheckinTime(value string) (hour, minute int, normalized st
 	return h, m, trimmed, nil
 }
 
+// MaxLocalAccountWasmPoolSize caps configurable WASM instance pool sizes.
+const MaxLocalAccountWasmPoolSize = 64
+
 // ValidateLocalAccountConfig validates local account provider settings.
 func ValidateLocalAccountConfig(cfg *LocalAccountConfig) error {
 	if cfg == nil {
@@ -1015,11 +1032,47 @@ func ValidateLocalAccountConfig(cfg *LocalAccountConfig) error {
 	if strings.ContainsAny(cfg.CredentialFile, "\r\n\x00") {
 		return fmt.Errorf("credential_file must be a valid local file path")
 	}
+	if strings.ContainsAny(cfg.WasmPath, "\r\n\x00") {
+		return fmt.Errorf("wasm_path must be a valid local file path")
+	}
+	if strings.ContainsAny(cfg.ClientVersion, "\r\n\x00") {
+		return fmt.Errorf("client_version must not contain control characters")
+	}
+	if strings.ContainsAny(cfg.ReleaseVersion, "\r\n\x00") {
+		return fmt.Errorf("release_version must not contain control characters")
+	}
+	if cfg.WasmPoolSize < 0 || cfg.WasmPoolSize > MaxLocalAccountWasmPoolSize {
+		return fmt.Errorf("wasm_pool_size must be between 0 and %d", MaxLocalAccountWasmPoolSize)
+	}
+	if cfg.ModelCooldownSeconds < 0 {
+		return fmt.Errorf("model_cooldown_seconds must be non-negative")
+	}
+	if err := validateLocalAccountOrigin(cfg.Origin); err != nil {
+		return err
+	}
 	_, _, _, err := ParseLocalAccountCheckinTime(cfg.CheckinTime)
 	return err
 }
 
+func validateLocalAccountOrigin(origin string) error {
+	trimmed := strings.TrimSpace(origin)
+	if trimmed == "" || trimmed == "prod" || trimmed == "daily" {
+		return nil
+	}
+	if strings.ContainsAny(origin, "\r\n\x00") {
+		return fmt.Errorf("origin must not contain control characters")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("origin must be 'prod', 'daily', or a valid https URL: %w", err)
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("origin must be 'prod', 'daily', or a clean https URL with host")
+	}
+	return nil
+}
+
 // IsLocalAccountProvider identifies providers whose credentials are managed outside the key pool.
 func IsLocalAccountProvider(provider ModelProvider) bool {
-	return provider == ChatGPT || provider == CodeBuddy
+	return provider == ChatGPT || provider == CodeBuddy || provider == QwenWork
 }
