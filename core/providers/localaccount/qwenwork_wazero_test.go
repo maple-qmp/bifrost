@@ -404,6 +404,30 @@ func buildSyntheticQwenWorkWasm(opts syntheticWasmOpts) []byte {
 	//   '?' -> returns Result::Err using __wbg_Error
 	{
 		var b bytes.Buffer
+		// Enforce real 2.5.2 endpoint semantics: endpoint must be a base URL ("https://..."),
+		// otherwise requestresult_url returns an empty string.
+		i32Const(&b, 0)
+		globalSet(&b, 2)
+		localGet(&b, 3) // epLen
+		i32Const(&b, 8)
+		b.WriteByte(0x4f)           // i32.ge_u
+		b.Write([]byte{0x04, 0x40}) // if epLen >= 8
+		localGet(&b, 2)             // epPtr
+		b.Write([]byte{0x28, 0x00, 0x00})
+		i32Const(&b, 0x70747468) // "http" (little-endian)
+		b.WriteByte(0x46)        // i32.eq
+		b.Write([]byte{0x04, 0x40})
+		localGet(&b, 2)
+		b.Write([]byte{0x28, 0x00, 0x04})
+		i32Const(&b, 0x2f2f3a73) // "s://" (little-endian)
+		b.WriteByte(0x46)        // i32.eq
+		b.Write([]byte{0x04, 0x40})
+		i32Const(&b, 1)
+		globalSet(&b, 2)
+		b.WriteByte(0x0b)
+		b.WriteByte(0x0b)
+		b.WriteByte(0x0b)
+
 		localGet(&b, 5) // bodyLen
 		i32Const(&b, 1)
 		b.WriteByte(0x4f)           // i32.ge_u
@@ -514,7 +538,22 @@ func buildSyntheticQwenWorkWasm(opts syntheticWasmOpts) []byte {
 	}
 
 	// 13. requestresult_url(retPtr, resPtr) -> ()
-	addFunc("requestresult_url", funcSig{[]byte{vtI32, vtI32}, nil}, []byte{vtI32, vtI32}, emitAllocCopyReturn(0, 2, 3, signedURL))
+	{
+		var b bytes.Buffer
+		globalGet(&b, 2)
+		b.WriteByte(0x45)           // i32.eqz
+		b.Write([]byte{0x04, 0x40}) // if !endpointValid
+		localGet(&b, 0)
+		i32Const(&b, 0)
+		i32Store(&b, 0)
+		localGet(&b, 0)
+		i32Const(&b, 0)
+		i32Store(&b, 4)
+		b.WriteByte(0x0f) // return empty URL
+		b.WriteByte(0x0b)
+		b.Write(emitAllocCopyReturn(0, 2, 3, signedURL))
+		addFunc("requestresult_url", funcSig{[]byte{vtI32, vtI32}, nil}, []byte{vtI32, vtI32}, b.Bytes())
+	}
 
 	// 14. requestresult_body(retPtr, resPtr) -> ()
 	addFunc("requestresult_body", funcSig{[]byte{vtI32, vtI32}, nil}, []byte{vtI32, vtI32}, emitAllocCopyReturn(0, 2, 3, signedBody))
@@ -577,7 +616,7 @@ func buildSyntheticQwenWorkWasm(opts syntheticWasmOpts) []byte {
 	// Section 6: Global
 	{
 		var s bytes.Buffer
-		uleb(&s, 2)
+		uleb(&s, 3)
 		// global 0: stackPtr = 65536 (grows down toward 0x8000)
 		s.Write([]byte{vtI32, 0x01, 0x41})
 		sleb(&s, 65536)
@@ -585,6 +624,10 @@ func buildSyntheticQwenWorkWasm(opts syntheticWasmOpts) []byte {
 		// global 1: heapNext = 131072 (grows up from 0x20000, isolated from stack)
 		s.Write([]byte{vtI32, 0x01, 0x41})
 		sleb(&s, 131072)
+		s.WriteByte(0x0b)
+		// global 2: endpointValid = 1
+		s.Write([]byte{vtI32, 0x01, 0x41})
+		sleb(&s, 1)
 		s.WriteByte(0x0b)
 		writeSection(6, s.Bytes())
 	}
@@ -662,7 +705,7 @@ func syntheticQwenSignInput(seq int) QwenWorkSignInput {
 		AccessToken: "fake-access-token",
 		MachineID:   "00000000-0000-4000-8000-000000000001",
 		CosyVersion: "2.5.2",
-		Endpoint:    "/algo/api/v2/service/pro/sse/agent_chat_generation",
+		Endpoint:    "https://gateway.qwenwork.cn",
 		ModelKey:    "qwork-auto",
 		Source:      "system",
 		Body:        `{"seq":` + string(rune('0'+(seq%10))) + `}`,
@@ -1021,4 +1064,71 @@ func TestQwenWorkSignerDryRunAndHotReload(t *testing.T) {
 	res, err = signer.PrepareInfer(ctx, syntheticQwenSignInput(2))
 	require.NoError(t, err)
 	require.Equal(t, "SYNTHETIC_ENCODED_BODY", res.Body)
+}
+
+func TestQwenWorkEndpointBaseURLSemantics(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	wasmPath := filepath.Join(dir, "qoder_auth_wasm_bg.wasm")
+	require.NoError(t, os.WriteFile(wasmPath, buildSyntheticQwenWorkWasm(syntheticWasmOpts{}), 0o600))
+
+	// Default SkipDryRun=false must succeed when dry-run passes the base URL.
+	signer, err := NewQwenWorkSigner(ctx, QwenWorkSignerConfig{
+		WasmPath: wasmPath,
+		PoolSize: 2,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, signer.Close(ctx)) }()
+
+	// Empty Endpoint defaults to the gateway base URL ("https://" + GatewayHost).
+	in := syntheticQwenSignInput(1)
+	in.Endpoint = ""
+	res, err := signer.PrepareInfer(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, "https://gateway.qwenwork.cn/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1", res.URL)
+
+	// Passing a path instead of a base URL yields an empty URL from WASM and fails validation.
+	in.Endpoint = qwenWorkExpectedInferPath
+	_, err = signer.PrepareInfer(ctx, in)
+	require.ErrorContains(t, err, "must be https")
+}
+
+func TestQwenWorkRealWasmSmoke(t *testing.T) {
+	if os.Getenv("QWENWORK_REAL_WASM_SMOKE") != "1" {
+		t.Skip("set QWENWORK_REAL_WASM_SMOKE=1 to run against local QwenWorkCN WASM")
+	}
+
+	meta, err := DiscoverQwenWorkWasm("", "", "")
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skipf("local QwenWorkCN WASM not present: %v", err)
+	}
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	signer, err := NewQwenWorkSigner(ctx, QwenWorkSignerConfig{
+		WasmPath: meta.Path,
+		PoolSize: 2,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, signer.Close(ctx)) }()
+
+	st := signer.Status()
+	require.Equal(t, QwenWorkWasmReady, st.Status)
+
+	// Default empty endpoint (falls back to base URL) and explicit base URL must both sign cleanly.
+	for _, ep := range []string{"", "https://gateway.qwenwork.cn"} {
+		in := syntheticQwenSignInput(1)
+		in.Endpoint = ep
+		res, err := signer.PrepareInfer(ctx, in)
+		require.NoError(t, err, "endpoint=%q", ep)
+
+		u, err := url.Parse(res.URL)
+		require.NoError(t, err)
+		require.Equal(t, "https", u.Scheme)
+		require.Equal(t, "gateway.qwenwork.cn", u.Host)
+		require.Equal(t, qwenWorkExpectedInferPath, u.Path)
+		require.NotEmpty(t, res.Headers)
+		require.Equal(t, int32(len(res.Headers)), res.HeaderCount)
+		require.NotEmpty(t, res.Body)
+	}
 }

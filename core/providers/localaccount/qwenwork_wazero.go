@@ -32,6 +32,7 @@ const (
 	defaultQwenWorkClientVersion  = "2.5.2"
 	defaultQwenWorkReleaseVersion = "2.5.2-26120904"
 	defaultQwenWorkGatewayHost    = "gateway.qwenwork.cn"
+	defaultQwenWorkBaseURL        = "https://" + defaultQwenWorkGatewayHost
 	qwenWorkExpectedInferPath     = "/algo/api/v2/service/pro/sse/agent_chat_generation"
 
 	minQwenWorkWasmBytes          = 8
@@ -893,7 +894,7 @@ func (w *qwenWorkWasmInstance) PrepareInfer(ctx context.Context, in QwenWorkSign
 	}
 	endpoint := in.Endpoint
 	if endpoint == "" {
-		endpoint = qwenWorkExpectedInferPath
+		endpoint = defaultQwenWorkBaseURL
 	}
 
 	resPtr, err := w.callPrepareInfer(cctx, ctxPtr, endpoint, in.Body, in.ModelKey, src)
@@ -1415,7 +1416,7 @@ func (s *QwenWorkSigner) loadRuntime(ctx context.Context) (*qwenWorkWasmRuntime,
 			AccessToken: "dry-run-token",
 			MachineID:   "00000000-0000-4000-8000-000000000000",
 			CosyVersion: meta.ClientVersion,
-			Endpoint:    qwenWorkExpectedInferPath,
+			Endpoint:    qwenWorkBaseURL(s.cfg.GatewayHost),
 			ModelKey:    "qwork-auto",
 			Source:      "system",
 			Body:        "{}",
@@ -1466,6 +1467,9 @@ func (s *QwenWorkSigner) PrepareInfer(ctx context.Context, in QwenWorkSignInput)
 	}
 	if in.CosyVersion == "" {
 		in.CosyVersion = clientVersion
+	}
+	if in.Endpoint == "" {
+		in.Endpoint = qwenWorkBaseURL(gatewayHost)
 	}
 	res, err := pool.PrepareInfer(ctx, in)
 	if err != nil {
@@ -1750,6 +1754,16 @@ func readQwenWorkVersionsFromASAR(asarPath string) (string, string) {
 		return "", ""
 	}
 	return strings.TrimSpace(pkg.Version), strings.TrimSpace(pkg.QwenWorkUpgradeVer)
+}
+
+func qwenWorkBaseURL(gatewayHost string) string {
+	host := strings.TrimSpace(gatewayHost)
+	host = strings.TrimPrefix(host, "https://")
+	host = strings.TrimRight(host, "/")
+	if host == "" {
+		return defaultQwenWorkBaseURL
+	}
+	return "https://" + host
 }
 
 func validateQwenWorkSignedURL(rawURL, expectedHost string) error {
