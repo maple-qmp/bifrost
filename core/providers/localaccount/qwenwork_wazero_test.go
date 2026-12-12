@@ -935,10 +935,10 @@ func TestQwenWorkWasmPoolPanicTrapAndRebuildFailure(t *testing.T) {
 			return origNew(c)
 		}
 
-		// Force failure on initial instance; rebuild fails so slot gets nil (not closed initialInst).
-		errIn := syntheticQwenSignInput(1)
-		errIn.Body = "?ERR"
-		_, err = pool.PrepareInfer(ctx, errIn)
+		// Force trap on initial instance; rebuild fails so slot gets nil (not closed initialInst).
+		trapIn := syntheticQwenSignInput(1)
+		trapIn.Body = "#TRAP"
+		_, err = pool.PrepareInfer(ctx, trapIn)
 		require.Error(t, err)
 		require.True(t, initialInst.isClosed(), "tainted instance must be closed")
 
@@ -960,6 +960,39 @@ func TestQwenWorkWasmPoolPanicTrapAndRebuildFailure(t *testing.T) {
 		require.Len(t, pool.live, 1)
 		require.NotSame(t, initialInst, pool.live[0])
 		pool.mu.Unlock()
+	})
+
+	t.Run("business_error_reuses_instance_without_rebuild", func(t *testing.T) {
+		pool, err := newQwenWorkInstancePool(ctx, rt, 1)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, pool.Close(ctx)) }()
+
+		pool.mu.Lock()
+		initialInst := pool.live[0]
+		pool.mu.Unlock()
+
+		var creations atomic.Int32
+		origNew := pool.newInstFn
+		pool.newInstFn = func(c context.Context) (*qwenWorkWasmInstance, error) {
+			creations.Add(1)
+			return origNew(c)
+		}
+
+		errIn := syntheticQwenSignInput(1)
+		errIn.Body = "?ERR"
+		_, err = pool.PrepareInfer(ctx, errIn)
+		require.ErrorContains(t, err, "synthetic wasm error")
+		require.Zero(t, creations.Load(), "business error must not discard or rebuild instance")
+		require.False(t, initialInst.isClosed())
+
+		pool.mu.Lock()
+		require.Len(t, pool.live, 1)
+		require.Same(t, initialInst, pool.live[0])
+		pool.mu.Unlock()
+
+		res, err := pool.PrepareInfer(ctx, syntheticQwenSignInput(2))
+		require.NoError(t, err)
+		require.Equal(t, "SYNTHETIC_ENCODED_BODY", res.Body)
 	})
 
 	t.Run("closed_pool_and_timeout", func(t *testing.T) {
@@ -989,6 +1022,7 @@ func TestQwenWorkWasmDiscoveryAndURLValidation(t *testing.T) {
 	require.Equal(t, validPath, meta.Path)
 	require.Equal(t, defaultQwenWorkClientVersion, meta.ClientVersion)
 	require.Equal(t, defaultQwenWorkReleaseVersion, meta.ReleaseVersion)
+	require.Equal(t, "fallback", meta.VersionSource)
 	require.Len(t, meta.SHA256, 64)
 
 	t.Setenv("QWENWORK_WASM_PATH", validPath)
@@ -997,6 +1031,7 @@ func TestQwenWorkWasmDiscoveryAndURLValidation(t *testing.T) {
 	require.Equal(t, validPath, meta.Path)
 	require.Equal(t, "2.6.0", meta.ClientVersion)
 	require.Equal(t, "2.6.0-1", meta.ReleaseVersion)
+	require.Equal(t, "config", meta.VersionSource)
 
 	badMagicPath := filepath.Join(dir, "bad.wasm")
 	require.NoError(t, os.WriteFile(badMagicPath, []byte("not-wasm-magic"), 0o600))
@@ -1064,6 +1099,48 @@ func TestQwenWorkSignerDryRunAndHotReload(t *testing.T) {
 	res, err = signer.PrepareInfer(ctx, syntheticQwenSignInput(2))
 	require.NoError(t, err)
 	require.Equal(t, "SYNTHETIC_ENCODED_BODY", res.Body)
+}
+
+func TestQwenWorkSignerBestEffortReloadAndCheck(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "qoder_auth_wasm_bg.wasm")
+
+	signer := newQwenWorkSignerBestEffort(ctx, QwenWorkSignerConfig{
+		WasmPath: missingPath,
+		PoolSize: 2,
+	})
+	defer func() { require.NoError(t, signer.Close(ctx)) }()
+
+	st := signer.Status()
+	require.Equal(t, QwenWorkWasmMissing, st.Status)
+	_, err := signer.PrepareInfer(ctx, syntheticQwenSignInput(1))
+	require.ErrorContains(t, err, "not initialized")
+
+	// Installing valid WASM recovers on Reload or throttled MaybeReload.
+	require.NoError(t, os.WriteFile(missingPath, buildSyntheticQwenWorkWasm(syntheticWasmOpts{}), 0o600))
+	now := time.Now().Add(10 * time.Second)
+	signer.now = func() time.Time { return now }
+	signer.MaybeReload(ctx)
+
+	st = signer.Status()
+	require.Equal(t, QwenWorkWasmReady, st.Status)
+	require.Equal(t, "fallback", st.VersionSource)
+	res, err := signer.PrepareInfer(ctx, syntheticQwenSignInput(2))
+	require.NoError(t, err)
+	require.Equal(t, "SYNTHETIC_ENCODED_BODY", res.Body)
+
+	// One-shot CheckQwenWorkWasm validates an override path without mutating active signer.
+	badPath := filepath.Join(dir, "broken.wasm")
+	require.NoError(t, os.WriteFile(badPath, buildSyntheticQwenWorkWasm(syntheticWasmOpts{omitExport: "requestresult_body"}), 0o600))
+	checkSt := CheckQwenWorkWasm(ctx, QwenWorkSignerConfig{WasmPath: badPath})
+	require.Equal(t, QwenWorkWasmABIMismatch, checkSt.Status)
+	require.Contains(t, checkSt.MissingExports, "requestresult_body")
+	require.Equal(t, QwenWorkWasmReady, signer.Status().Status)
+
+	// Explicit Reload picks up new config/versions.
+	reloadSt := signer.Reload(ctx)
+	require.Equal(t, QwenWorkWasmReady, reloadSt.Status)
 }
 
 func TestQwenWorkEndpointBaseURLSemantics(t *testing.T) {

@@ -42,6 +42,7 @@ lockedmap	core/providers/bedrock	signingKeyCache.cache	core: OSS core cannot imp
 syncmap	core/providers/databricks	DatabricksProvider.responsesUnsupported	core: OSS core cannot import livestore
 lockedmap	core/providers/elevenlabs	speechSession.headers	core: OSS core cannot import livestore
 syncmap	core/providers/huggingface	HuggingFaceProvider.modelProviderMappingCache	core: OSS core cannot import livestore
+lockedmap	core/providers/localaccount	Manager.qwenModelHealth	core: OSS core cannot import livestore
 lockedmap	core/providers/localaccount	QwenWorkCooldownTracker.entries	core: OSS core cannot import livestore
 lockedmap	core/providers/utils	chatCustomToolStreamRestorer.calls	core: OSS core cannot import livestore; one streamed response's working state
 lockedmap	core/providers/utils	chatCustomToolStreamRestorer.names	core: OSS core cannot import livestore; one streamed response's working state

@@ -10,8 +10,26 @@ import (
 	"github.com/maximhq/bifrost/core/network"
 	"github.com/maximhq/bifrost/core/schemas"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/framework/encrypt"
 	"github.com/maximhq/bifrost/framework/livestore/registry"
 )
+
+type localAccountEncryptCipher struct{}
+
+func (localAccountEncryptCipher) Encrypt(plaintext string) (string, error) {
+	out, err := encrypt.EncryptStrict(plaintext)
+	if err != nil {
+		return "", err
+	}
+	if len(out) == 0 {
+		return "", fmt.Errorf("empty encrypted credential payload")
+	}
+	return out[0], nil
+}
+
+func (localAccountEncryptCipher) Decrypt(ciphertext string) (string, error) {
+	return encrypt.Decrypt(ciphertext)
+}
 
 // BaseAccount implements the Account interface for Bifrost.
 // It manages provider configurations using a in-memory store for persistent storage.
@@ -163,11 +181,14 @@ func (baseAccount *BaseAccount) GetConfigForProvider(providerKey schemas.ModelPr
 	if config.CustomProviderConfig != nil {
 		providerConfig.CustomProviderConfig = config.CustomProviderConfig
 	}
-	if providerKey == schemas.ChatGPT || providerKey == schemas.CodeBuddy {
+	if schemas.IsLocalAccountProvider(providerKey) {
 		providerConfig.LocalAccountConfig = &schemas.LocalAccountConfig{DataDir: baseAccount.config.ConfigDir()}
 		if config.LocalAccountConfig != nil {
 			*providerConfig.LocalAccountConfig = *config.LocalAccountConfig
 			providerConfig.LocalAccountConfig.DataDir = baseAccount.config.ConfigDir()
+		}
+		if encrypt.IsEnabled() {
+			providerConfig.LocalAccountConfig.CredentialCipher = localAccountEncryptCipher{}
 		}
 	}
 	if config.OpenAIConfig != nil {

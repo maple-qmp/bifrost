@@ -5368,6 +5368,8 @@ func TestLocalAccountConfigSchema(t *testing.T) {
 	for _, config := range []string{
 		`{"providers":{"chatgpt":{},"codebuddy":{"local_account_config":{"credential_file":"/tmp/account.info","prompt_compat":false}}}}`,
 		`{"providers":{"codebuddy":{"local_account_config":{"auto_checkin":true,"checkin_time":"08:30"}}}}`,
+		`{"providers":{"qwenwork":{"local_account_config":{"wasm_path":"/opt/qoder_auth_wasm_bg.wasm","wasm_pool_size":4,"client_version":"2.5.2","release_version":"2.5.2-26120904","origin":"prod","model_cooldown_seconds":30}}}}`,
+		`{"providers":{"qwenwork":{"local_account_config":{"origin":"https://gateway.qwenwork.cn"}}}}`,
 		`{"providers":{"chatgpt":{"keys":[]}}}`,
 		`{"providers":{"chatgpt":{"keys":null}}}`,
 		`{"providers":{"chatgpt":{"custom_provider_config":{"base_provider_type":"openai","is_key_less":true}}}}`,
@@ -5378,6 +5380,12 @@ func TestLocalAccountConfigSchema(t *testing.T) {
 	}
 	if err := ValidateConfigSchema([]byte(`{"providers":{"codebuddy":{"local_account_config":{"checkin_time":"25:99"}}}}`), loadLocalSchema(t)); err == nil {
 		t.Fatal("expected invalid checkin_time to fail schema validation")
+	}
+	if err := ValidateConfigSchema([]byte(`{"providers":{"qwenwork":{"local_account_config":{"origin":"http://gateway.qwenwork.cn"}}}}`), loadLocalSchema(t)); err == nil {
+		t.Fatal("expected non-https origin to fail schema validation")
+	}
+	if err := ValidateConfigSchema([]byte(`{"providers":{"qwenwork":{"local_account_config":{"wasm_pool_size":65}}}}`), loadLocalSchema(t)); err == nil {
+		t.Fatal("expected wasm_pool_size > 64 to fail schema validation")
 	}
 }
 

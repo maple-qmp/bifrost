@@ -63,8 +63,43 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		}
 		p.InvalidateModels()
 		result = manager.Status()
+	case strings.HasSuffix(path, "/login/poll"):
+		var payload struct {
+			SessionID string `json:"session_id"`
+		}
+		if len(ctx.PostBody()) > 16384 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "Invalid login poll payload")
+			return
+		}
+		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		result, err = manager.PollQwenWorkLogin(authCtx, payload.SessionID)
 	case strings.HasSuffix(path, "/login"):
-		result, err = manager.StartLogin()
+		if p.GetProviderKey() == schemas.QwenWork {
+			var payload struct {
+				Origin string `json:"origin"`
+			}
+			if len(ctx.PostBody()) > 0 {
+				if len(ctx.PostBody()) > 4096 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
+					SendError(ctx, fasthttp.StatusBadRequest, "Invalid login start payload")
+					return
+				}
+			}
+			result, err = manager.StartQwenWorkLogin(payload.Origin)
+		} else {
+			result, err = manager.StartLogin()
+		}
+	case strings.HasSuffix(path, "/import"):
+		var payload localaccount.QwenWorkImportRequest
+		if len(ctx.PostBody()) > 32768 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
+			SendError(ctx, fasthttp.StatusBadRequest, "Invalid token import payload")
+			return
+		}
+		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		result, err = manager.ImportQwenWorkToken(authCtx, payload)
+		payload = localaccount.QwenWorkImportRequest{}
+		p.InvalidateModels()
 	case strings.HasSuffix(path, "/callback"):
 		var payload struct {
 			SessionID string `json:"session_id"`
@@ -87,11 +122,40 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		defer cancel()
 		_, err = manager.Checkin(authCtx)
 		result = manager.Status()
+	case strings.HasSuffix(path, "/models/probe"):
+		var payload struct {
+			Models []string `json:"models"`
+		}
+		if len(ctx.PostBody()) > 0 {
+			if len(ctx.PostBody()) > 32768 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
+				SendError(ctx, fasthttp.StatusBadRequest, "Invalid model probe payload")
+				return
+			}
+		}
+		probeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		result, err = p.ProbeQwenWorkModels(probeCtx, payload.Models)
+		p.InvalidateModels()
+	case strings.HasSuffix(path, "/fingerprint/rotate"):
+		result, err = manager.RotateQwenWorkFingerprint()
+	case strings.HasSuffix(path, "/wasm/check"):
+		var payload struct {
+			WasmPath string `json:"wasm_path"`
+		}
+		if len(ctx.PostBody()) > 0 {
+			if len(ctx.PostBody()) > 8192 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
+				SendError(ctx, fasthttp.StatusBadRequest, "Invalid wasm check payload")
+				return
+			}
+		}
+		checkCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		result, err = manager.CheckQwenWorkWasm(checkCtx, payload.WasmPath)
 	default:
 		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		err = manager.Detect(authCtx)
-		if err == nil && p.GetProviderKey() == schemas.CodeBuddy {
+		if err == nil && (p.GetProviderKey() == schemas.CodeBuddy || p.GetProviderKey() == schemas.QwenWork) {
 			_, _ = manager.RefreshCredits(authCtx)
 		}
 		p.InvalidateModels()

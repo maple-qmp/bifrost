@@ -4354,6 +4354,9 @@ func (bifrost *Bifrost) UpdateProvider(providerKey schemas.ModelProvider) error 
 	for {
 		replacementAttempts++
 		if replacementAttempts > maxReplacementAttempts {
+			if p, ok := provider.(*localaccount.Provider); ok {
+				p.Close()
+			}
 			return fmt.Errorf("failed to replace provider %s in providers slice after %d attempts; old provider is still active", providerKey, maxReplacementAttempts)
 		}
 
@@ -5147,7 +5150,7 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 	}
 
 	switch targetProviderKey {
-	case schemas.ChatGPT, schemas.CodeBuddy:
+	case schemas.ChatGPT, schemas.CodeBuddy, schemas.QwenWork:
 		return localaccount.NewProvider(targetProviderKey, config, bifrost.logger)
 	case schemas.OpenAI:
 		return openai.NewOpenAIProvider(config, bifrost.logger), nil

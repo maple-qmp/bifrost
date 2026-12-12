@@ -30,9 +30,10 @@ const (
 	buddyPackageEndLayout   = "2006-01-02 15:04:05"
 	buddyExpiringSoonWindow = 7 * 24 * time.Hour
 
-	CheckinStatusOK      = "checked_in"
-	CheckinStatusAlready = "already_checked_in"
-	CheckinStatusFailed  = "failed"
+	CheckinStatusOK          = "checked_in"
+	CheckinStatusAlready     = "already_checked_in"
+	CheckinStatusFailed      = "failed"
+	CheckinStatusUnsupported = "unsupported"
 )
 
 var (
@@ -441,10 +442,13 @@ func parseEnterpriseCredits(data json.RawMessage, now time.Time) (*CreditQuota, 
 	return quota, nil
 }
 
-// RefreshCredits fetches the current CodeBuddy account credits/quota and caches it on the manager.
+// RefreshCredits fetches the current account credits/quota and caches it on the manager.
 func (m *Manager) RefreshCredits(ctx context.Context) (*CreditQuota, error) {
+	if m.kind == schemas.QwenWork {
+		return m.RefreshQwenWorkCredits(ctx)
+	}
 	if m.kind != schemas.CodeBuddy {
-		return nil, errors.New("credits are only supported for CodeBuddy accounts")
+		return nil, errors.New("credits are only supported for CodeBuddy and QwenWork accounts")
 	}
 	m.billingMu.Lock()
 	defer m.billingMu.Unlock()
@@ -552,10 +556,13 @@ func (m *Manager) checkinStatusLocked(now time.Time) *CheckinStatus {
 	}
 }
 
-// Checkin runs a CodeBuddy daily check-in and refreshes credits on success.
+// Checkin runs a daily check-in / credit claim and refreshes credits on success.
 func (m *Manager) Checkin(ctx context.Context) (*CheckinStatus, error) {
+	if m.kind == schemas.QwenWork {
+		return m.ClaimQwenWorkDaily(ctx)
+	}
 	if m.kind != schemas.CodeBuddy {
-		return nil, errors.New("check-in is only supported for CodeBuddy accounts")
+		return nil, errors.New("check-in is only supported for CodeBuddy and QwenWork accounts")
 	}
 	m.billingMu.Lock()
 	now := time.Now()
@@ -641,11 +648,18 @@ func (m *Manager) close() {
 		m.login = nil
 	}
 	m.current = nil
+	m.qwenCred = nil
+	signer := m.qwenSigner
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	m.checkinWG.Wait()
+	if signer != nil {
+		ctx, cancelClose := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancelClose()
+		_ = signer.Close(ctx)
+	}
 }
 
 func (m *Manager) runAutoCheckin(ctx context.Context) {
