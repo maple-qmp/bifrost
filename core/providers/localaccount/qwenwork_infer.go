@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,9 @@ const (
 	maxQwenWorkSSEEventBytes         = 8 << 20
 	maxQwenWorkBodyUnwrapDepth       = 6
 	maxQwenWorkEventlessPreviewBytes = 2048
+	qwenWorkChatModesPath            = "/api/desktop/chat-modes"
+	qwenWorkModelCacheTTL            = 5 * time.Minute
+	maxQwenWorkCatalogModels         = 4096
 )
 
 var qwenWorkPresetModels = []string{
@@ -56,19 +60,7 @@ func stripQwenWorkModelPrefix(model string) string {
 	return strings.TrimPrefix(trimmed, string(schemas.QwenWork)+"/")
 }
 
-func (p *Provider) qwenListModels(ctx *schemas.BifrostContext) (*schemas.BifrostListModelsResponse, *schemas.BifrostError) {
-	s, err := p.account.authorize(ctx)
-	if err != nil {
-		return nil, providerUtils.NewConfigurationError(err.Error())
-	}
-	p.modelMu.Lock()
-	defer p.modelMu.Unlock()
-	if p.models != nil && p.modelIdentity == s.identity && time.Now().Before(p.modelExpiry) {
-		cp := *p.models
-		cp.Data = append([]schemas.Model(nil), p.models.Data...)
-		return &cp, nil
-	}
-
+func qwenWorkPresetModelsResponse() *schemas.BifrostListModelsResponse {
 	out := &schemas.BifrostListModelsResponse{
 		Data: make([]schemas.Model, 0, len(qwenWorkPresetModels)),
 	}
@@ -77,12 +69,397 @@ func (p *Provider) qwenListModels(ctx *schemas.BifrostContext) (*schemas.Bifrost
 			ID: string(schemas.QwenWork) + "/" + id,
 		})
 	}
-	p.models = out
-	p.modelIdentity = s.identity
-	p.modelExpiry = time.Now().Add(5 * time.Minute)
-	cp := *out
-	cp.Data = append([]schemas.Model(nil), out.Data...)
-	return &cp, nil
+	return out
+}
+
+func cloneStringPtr(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneBifrostListModelsResponse(src *schemas.BifrostListModelsResponse) *schemas.BifrostListModelsResponse {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Data != nil {
+		cp.Data = make([]schemas.Model, len(src.Data))
+		for i, m := range src.Data {
+			m.CanonicalSlug = cloneStringPtr(m.CanonicalSlug)
+			m.Name = cloneStringPtr(m.Name)
+			m.NormalizedName = cloneStringPtr(m.NormalizedName)
+			m.Alias = cloneStringPtr(m.Alias)
+			m.ShutdownDate = cloneStringPtr(m.ShutdownDate)
+			m.Description = cloneStringPtr(m.Description)
+			m.OwnedBy = cloneStringPtr(m.OwnedBy)
+			m.HuggingFaceID = cloneStringPtr(m.HuggingFaceID)
+			m.ContextLength = cloneIntPtr(m.ContextLength)
+			m.MaxInputTokens = cloneIntPtr(m.MaxInputTokens)
+			m.MaxOutputTokens = cloneIntPtr(m.MaxOutputTokens)
+			if m.Created != nil {
+				v := *m.Created
+				m.Created = &v
+			}
+			if m.SupportedParameters != nil {
+				m.SupportedParameters = append([]string(nil), m.SupportedParameters...)
+			}
+			if m.SupportedMethods != nil {
+				m.SupportedMethods = append([]string(nil), m.SupportedMethods...)
+			}
+			if m.AdditionalAttributes != nil {
+				attrs := make(map[string]string, len(m.AdditionalAttributes))
+				for k, v := range m.AdditionalAttributes {
+					attrs[k] = v
+				}
+				m.AdditionalAttributes = attrs
+			}
+			cp.Data[i] = m
+		}
+	}
+	return &cp
+}
+
+func pickQwenLocalizedText(m map[string]string) string {
+	if len(m) == 0 {
+		return ""
+	}
+	if v := strings.TrimSpace(m["zh"]); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(m["en"]); v != "" {
+		return v
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if v := strings.TrimSpace(m[k]); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+type qwenContextTier struct {
+	IsDefault    bool            `json:"is_default"`
+	IsDefaultAlt bool            `json:"isDefault"`
+	TokenCount   json.RawMessage `json:"token_count"`
+	TokenCountC  json.RawMessage `json:"tokenCount"`
+}
+
+func (t qwenContextTier) tokenCount() int {
+	if v := int(parseFlexibleInt64(t.TokenCount)); v > 0 {
+		return v
+	}
+	if v := int(parseFlexibleInt64(t.TokenCountC)); v > 0 {
+		return v
+	}
+	return 0
+}
+
+func findDefaultQwenTierTokens(tiers []qwenContextTier) int {
+	for _, tier := range tiers {
+		if tier.IsDefault || tier.IsDefaultAlt {
+			if tok := tier.tokenCount(); tok > 0 {
+				return tok
+			}
+		}
+	}
+	return 0
+}
+
+func readQwenDefaultContextTokens(raw json.RawMessage) int {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return 0
+	}
+	if trimmed[0] == '[' {
+		var tiers []qwenContextTier
+		if json.Unmarshal(trimmed, &tiers) == nil {
+			return findDefaultQwenTierTokens(tiers)
+		}
+		return 0
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return 0
+	}
+	for _, key := range []string{"available_context_windows", "availableContextWindows", "options", "values"} {
+		if sub, ok := obj[key]; ok {
+			if tok := readQwenDefaultContextTokens(sub); tok > 0 {
+				return tok
+			}
+		}
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		var tier qwenContextTier
+		if json.Unmarshal(obj[k], &tier) == nil && (tier.IsDefault || tier.IsDefaultAlt) {
+			if tok := tier.tokenCount(); tok > 0 {
+				return tok
+			}
+		}
+	}
+	return 0
+}
+
+func firstPositiveInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+type qwenChatModesEnvelope struct {
+	Catalog        []json.RawMessage            `json:"catalog"`
+	Scenes         map[string][]json.RawMessage `json:"scenes"`
+	Qwork          []json.RawMessage            `json:"qwork"`
+	ByokEnterprise []json.RawMessage            `json:"byok_enterprise"`
+	Data           json.RawMessage              `json:"data"`
+}
+
+func extractQwenCatalogItems(env qwenChatModesEnvelope) ([]json.RawMessage, bool) {
+	if env.Catalog != nil {
+		return env.Catalog, true
+	}
+	if env.Scenes != nil {
+		qworkItems, hasQwork := env.Scenes["qwork"]
+		byokItems, hasByok := env.Scenes["byok_enterprise"]
+		if hasQwork || hasByok {
+			combined := make([]json.RawMessage, 0, len(qworkItems)+len(byokItems))
+			combined = append(combined, qworkItems...)
+			combined = append(combined, byokItems...)
+			return combined, true
+		}
+	}
+	if env.Qwork != nil || env.ByokEnterprise != nil {
+		combined := make([]json.RawMessage, 0, len(env.Qwork)+len(env.ByokEnterprise))
+		combined = append(combined, env.Qwork...)
+		combined = append(combined, env.ByokEnterprise...)
+		return combined, true
+	}
+	return nil, false
+}
+
+func parseQwenWorkChatModes(raw []byte) ([]schemas.Model, error) {
+	var env qwenChatModesEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, errors.New("invalid qwenwork chat-modes JSON")
+	}
+	rawItems, found := extractQwenCatalogItems(env)
+	if !found && len(env.Data) > 0 {
+		unwrapped := unwrapQwenNestedData(raw)
+		var inner qwenChatModesEnvelope
+		if json.Unmarshal(unwrapped, &inner) == nil {
+			rawItems, found = extractQwenCatalogItems(inner)
+		}
+	}
+	if !found {
+		return nil, errors.New("qwenwork chat-modes response missing catalog")
+	}
+
+	out := make([]schemas.Model, 0, min(len(rawItems), maxQwenWorkCatalogModels))
+	seen := make(map[string]bool, len(rawItems))
+	for _, rawItem := range rawItems {
+		var item struct {
+			Key                  string `json:"key"`
+			ModelKey             string `json:"model_key"`
+			Value                string `json:"value"`
+			ID                   string `json:"id"`
+			Enable               *bool  `json:"enable"`
+			Enabled              *bool  `json:"enabled"`
+			IsEnabled            *bool  `json:"is_enabled"`
+			IsEnabledAlt         *bool  `json:"isEnabled"`
+			DisplayName          string `json:"display_name"`
+			DisplayNameAlt       string `json:"displayName"`
+			Name                 string `json:"name"`
+			Description          string `json:"description"`
+			I18n                 *struct {
+				DisplayName    map[string]string `json:"display_name"`
+				DisplayNameAlt map[string]string `json:"displayName"`
+				Description    map[string]string `json:"description"`
+			} `json:"i18n"`
+			MaxInputTokens       json.RawMessage `json:"max_input_tokens"`
+			MaxInputTokensAlt    json.RawMessage `json:"maxInputTokens"`
+			MaxOutputTokens      json.RawMessage `json:"max_output_tokens"`
+			MaxOutputTokensAlt   json.RawMessage `json:"maxOutputTokens"`
+			DefaultContext       json.RawMessage `json:"default_context_window"`
+			DefaultContextAlt    json.RawMessage `json:"defaultContextWindow"`
+			ContextConfig        json.RawMessage `json:"context_config"`
+			ContextConfigAlt     json.RawMessage `json:"contextConfig"`
+			ModelProvider        string          `json:"model_provider"`
+			ModelProviderAlt     string          `json:"modelProvider"`
+			Provider             string          `json:"provider"`
+			ProviderName         string          `json:"provider_name"`
+			Vendor               string          `json:"vendor"`
+			VendorName           string          `json:"vendor_name"`
+			Source               string          `json:"source"`
+		}
+		if json.Unmarshal(rawItem, &item) != nil {
+			continue
+		}
+		if (item.Enable != nil && !*item.Enable) ||
+			(item.Enabled != nil && !*item.Enabled) ||
+			(item.IsEnabled != nil && !*item.IsEnabled) ||
+			(item.IsEnabledAlt != nil && !*item.IsEnabledAlt) {
+			continue
+		}
+		key := stripQwenWorkModelPrefix(firstNonEmptyString(item.Key, item.ModelKey, item.Value, item.ID))
+		if key == "" || strings.ContainsAny(key, "\r\n\x00") || seen[key] {
+			continue
+		}
+		if len(out) >= maxQwenWorkCatalogModels {
+			break
+		}
+		seen[key] = true
+
+		var i18nName, i18nDesc string
+		if item.I18n != nil {
+			i18nName = firstNonEmptyString(
+				pickQwenLocalizedText(item.I18n.DisplayName),
+				pickQwenLocalizedText(item.I18n.DisplayNameAlt),
+			)
+			i18nDesc = pickQwenLocalizedText(item.I18n.Description)
+		}
+		displayName := firstNonEmptyString(item.DisplayName, item.DisplayNameAlt, item.Name, i18nName)
+		description := firstNonEmptyString(item.Description, i18nDesc)
+
+		tierCtx := firstPositiveInt(
+			readQwenDefaultContextTokens(item.ContextConfig),
+			readQwenDefaultContextTokens(item.ContextConfigAlt),
+		)
+		maxInput := firstPositiveInt(
+			int(parseFlexibleInt64(item.MaxInputTokens)),
+			int(parseFlexibleInt64(item.MaxInputTokensAlt)),
+			tierCtx,
+		)
+		ctxLen := firstPositiveInt(
+			int(parseFlexibleInt64(item.DefaultContext)),
+			int(parseFlexibleInt64(item.DefaultContextAlt)),
+			tierCtx,
+			maxInput,
+		)
+		maxOutput := firstPositiveInt(
+			int(parseFlexibleInt64(item.MaxOutputTokens)),
+			int(parseFlexibleInt64(item.MaxOutputTokensAlt)),
+		)
+
+		ownedBy := firstNonEmptyString(
+			item.ModelProvider,
+			item.ModelProviderAlt,
+			item.Provider,
+			item.ProviderName,
+			item.Vendor,
+			item.VendorName,
+		)
+		if ownedBy == "" {
+			if src := strings.TrimSpace(item.Source); src != "" && src != "system" {
+				ownedBy = src
+			} else {
+				ownedBy = string(schemas.QwenWork)
+			}
+		}
+
+		model := schemas.Model{
+			ID:      string(schemas.QwenWork) + "/" + key,
+			OwnedBy: schemas.Ptr(ownedBy),
+		}
+		if displayName != "" {
+			model.Name = schemas.Ptr(displayName)
+		}
+		if description != "" {
+			model.Description = schemas.Ptr(description)
+		}
+		if ctxLen > 0 {
+			model.ContextLength = schemas.Ptr(ctxLen)
+		}
+		if maxInput > 0 {
+			model.MaxInputTokens = schemas.Ptr(maxInput)
+		}
+		if maxOutput > 0 {
+			model.MaxOutputTokens = schemas.Ptr(maxOutput)
+		}
+		out = append(out, model)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("qwenwork chat-modes catalog contains no enabled models")
+	}
+	return out, nil
+}
+
+func (p *Provider) fetchQwenWorkModels(ctx context.Context) ([]schemas.Model, int, error) {
+	status, raw, err := p.account.doQwenAuthedGet(ctx, qwenWorkChatModesPath)
+	if err != nil {
+		return nil, status, err
+	}
+	if status != http.StatusOK {
+		return nil, status, fmt.Errorf("upstream HTTP %d", status)
+	}
+	models, err := parseQwenWorkChatModes(raw)
+	if err != nil {
+		return nil, status, err
+	}
+	return models, status, nil
+}
+
+func (p *Provider) qwenListModels(ctx *schemas.BifrostContext) (*schemas.BifrostListModelsResponse, *schemas.BifrostError) {
+	reqCtx := context.Background()
+	if ctx != nil {
+		reqCtx = ctx
+	}
+	s, err := p.account.authorize(reqCtx)
+	if err != nil {
+		return nil, providerUtils.NewConfigurationError(redactQwenWorkError(err.Error()))
+	}
+	p.modelMu.Lock()
+	defer p.modelMu.Unlock()
+	if p.models != nil && p.modelIdentity == s.identity && time.Now().Before(p.modelExpiry) {
+		return cloneBifrostListModelsResponse(p.models), nil
+	}
+
+	var out *schemas.BifrostListModelsResponse
+	cacheResult := true
+	models, statusCode, fetchErr := p.fetchQwenWorkModels(reqCtx)
+	if fetchErr == nil && len(models) > 0 {
+		out = &schemas.BifrostListModelsResponse{Data: models}
+	} else {
+		if p.logger != nil {
+			reason := "empty model catalog"
+			if fetchErr != nil {
+				reason = redactQwenWorkError(fetchErr.Error())
+			}
+			p.logger.Warn("qwenwork dynamic model list failed (status=%d, err=%s); falling back to preset models", statusCode, reason)
+		}
+		out = qwenWorkPresetModelsResponse()
+		if errors.Is(reqCtx.Err(), context.Canceled) {
+			cacheResult = false
+		}
+	}
+	if cacheResult {
+		p.models = out
+		p.modelIdentity = s.identity
+		p.modelExpiry = time.Now().Add(qwenWorkModelCacheTTL)
+	}
+	return cloneBifrostListModelsResponse(out), nil
 }
 
 type qwenWorkEnvelope struct {

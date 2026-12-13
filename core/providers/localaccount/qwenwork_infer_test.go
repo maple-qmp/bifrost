@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -646,4 +647,488 @@ func TestQwenWorkRealWasmEnvelopeSmoke(t *testing.T) {
 	require.Equal(t, "https://gateway.qwenwork.cn"+qwenWorkExpectedInferPath+"?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1", res.URL)
 	require.NotEmpty(t, res.Headers)
 	require.NotEmpty(t, res.Body)
+}
+
+type capturingQwenLogger struct {
+	testLogger
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *capturingQwenLogger) Warn(format string, args ...any) {
+	l.mu.Lock()
+	l.warns = append(l.warns, fmt.Sprintf(format, args...))
+	l.mu.Unlock()
+}
+
+func (l *capturingQwenLogger) snapshotWarns() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.warns...)
+}
+
+func TestQwenWorkListModelsDynamicSuccess(t *testing.T) {
+	var seenMethod, seenPath, seenAuth, seenAccept string
+	var seenVersion, seenPlatform, seenArch, seenChannel, seenAppMode string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/adapter/user/account-context":
+			fmt.Fprint(w, `{"uid":"u-infer-1"}`)
+		case "/api/v1/adapter/user/balance":
+			fmt.Fprint(w, `{"available":100,"total":100}`)
+		case "/api/v1/adapter/user/wallets":
+			fmt.Fprint(w, `[]`)
+		case qwenWorkChatModesPath:
+			seenMethod = r.Method
+			seenPath = r.URL.Path
+			seenAuth = r.Header.Get("Authorization")
+			seenAccept = r.Header.Get("Accept")
+			seenVersion = r.Header.Get("X-QwenWork-Version")
+			seenPlatform = r.Header.Get("X-QwenWork-Platform")
+			seenArch = r.Header.Get("X-QwenWork-Arch")
+			seenChannel = r.Header.Get("X-QwenWork-Channel")
+			seenAppMode = r.Header.Get("X-QwenWork-App-Mode")
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{
+				"schema_version": 2,
+				"catalog": [
+					{
+						"key": "qwen3.8-max",
+						"enable": true,
+						"i18n": {
+							"display_name": {"zh": "千问 3.8 Max", "en": "Qwen 3.8 Max"},
+							"description": {"zh": "旗舰推理模型", "en": "Flagship model"}
+						},
+						"max_input_tokens": 256000,
+						"max_output_tokens": 32000,
+						"context_config": {
+							"128k": {"is_default": false, "token_count": 131072},
+							"256k": {"is_default": true, "token_count": 262144}
+						},
+						"source": "system"
+					},
+					{
+						"key": "deepseek-v4-pro",
+						"enabled": true,
+						"display_name": "DeepSeek V4 Pro",
+						"description": "DeepSeek reasoning model",
+						"default_context_window": 131072,
+						"max_input_tokens": 131072,
+						"max_output_tokens": 16384,
+						"model_provider": "deepseek",
+						"source": "system"
+					},
+					{
+						"key": "disabled-model",
+						"enable": false,
+						"display_name": "Should Be Skipped"
+					},
+					{
+						"key": "qwen3.8-max",
+						"enable": true,
+						"display_name": "Duplicate Should Be Ignored"
+					}
+				],
+				"subtask_routing": {}
+			}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p, tok := setupTestQwenProvider(t, srv.URL, nil)
+	res, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.NotNil(t, res)
+
+	require.Equal(t, http.MethodGet, seenMethod)
+	require.Equal(t, qwenWorkChatModesPath, seenPath)
+	require.Equal(t, "Bearer "+tok, seenAuth)
+	require.Equal(t, "application/json", seenAccept)
+	require.NotEmpty(t, seenVersion)
+	require.NotEmpty(t, seenPlatform)
+	require.NotEmpty(t, seenArch)
+	require.Equal(t, "stable", seenChannel)
+	require.Equal(t, "standard", seenAppMode)
+
+	require.Len(t, res.Data, 2)
+
+	m0 := res.Data[0]
+	require.Equal(t, "qwenwork/qwen3.8-max", m0.ID)
+	require.NotNil(t, m0.Name)
+	require.Equal(t, "千问 3.8 Max", *m0.Name)
+	require.NotNil(t, m0.Description)
+	require.Equal(t, "旗舰推理模型", *m0.Description)
+	require.NotNil(t, m0.ContextLength)
+	require.Equal(t, 262144, *m0.ContextLength)
+	require.NotNil(t, m0.MaxInputTokens)
+	require.Equal(t, 256000, *m0.MaxInputTokens)
+	require.NotNil(t, m0.MaxOutputTokens)
+	require.Equal(t, 32000, *m0.MaxOutputTokens)
+	require.NotNil(t, m0.OwnedBy)
+	require.Equal(t, "qwenwork", *m0.OwnedBy)
+
+	m1 := res.Data[1]
+	require.Equal(t, "qwenwork/deepseek-v4-pro", m1.ID)
+	require.NotNil(t, m1.Name)
+	require.Equal(t, "DeepSeek V4 Pro", *m1.Name)
+	require.NotNil(t, m1.Description)
+	require.Equal(t, "DeepSeek reasoning model", *m1.Description)
+	require.NotNil(t, m1.ContextLength)
+	require.Equal(t, 131072, *m1.ContextLength)
+	require.NotNil(t, m1.MaxInputTokens)
+	require.Equal(t, 131072, *m1.MaxInputTokens)
+	require.NotNil(t, m1.MaxOutputTokens)
+	require.Equal(t, 16384, *m1.MaxOutputTokens)
+	require.NotNil(t, m1.OwnedBy)
+	require.Equal(t, "deepseek", *m1.OwnedBy)
+}
+
+func TestQwenWorkListModelsWrappedAndSceneShapes(t *testing.T) {
+	t.Run("nested_data_catalog", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/adapter/user/") {
+				fmt.Fprint(w, `{"uid":"u-infer-1"}`)
+				return
+			}
+			if r.URL.Path == qwenWorkChatModesPath {
+				fmt.Fprint(w, `{"code":"ok","data":{"schema_version":2,"catalog":[{"key":"qwork-auto","i18n":{"display_name":{"en":"Auto"}}}]}}`)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		p, _ := setupTestQwenProvider(t, srv.URL, nil)
+		res, bErr := p.ListModels(testContext(t), nil, nil)
+		require.Nil(t, bErr)
+		require.Len(t, res.Data, 1)
+		require.Equal(t, "qwenwork/qwork-auto", res.Data[0].ID)
+		require.NotNil(t, res.Data[0].Name)
+		require.Equal(t, "Auto", *res.Data[0].Name)
+	})
+
+	t.Run("legacy_scenes_qwork_and_byok_enterprise", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/v1/adapter/user/") {
+				fmt.Fprint(w, `{"uid":"u-infer-1"}`)
+				return
+			}
+			if r.URL.Path == qwenWorkChatModesPath {
+				fmt.Fprint(w, `{"scenes":{"qwork":[{"key":"flash","is_enabled":true},{"key":"hidden","isEnabled":false}],"byok_enterprise":[{"key":"ent-custom","provider":"enterprise","context_config":{"options":[{"is_default":true,"token_count":65536}]}}]}}`)
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer srv.Close()
+
+		p, _ := setupTestQwenProvider(t, srv.URL, nil)
+		res, bErr := p.ListModels(testContext(t), nil, nil)
+		require.Nil(t, bErr)
+		require.Len(t, res.Data, 2)
+		require.Equal(t, "qwenwork/flash", res.Data[0].ID)
+		require.Equal(t, "qwenwork/ent-custom", res.Data[1].ID)
+		require.NotNil(t, res.Data[1].ContextLength)
+		require.Equal(t, 65536, *res.Data[1].ContextLength)
+		require.NotNil(t, res.Data[1].OwnedBy)
+		require.Equal(t, "enterprise", *res.Data[1].OwnedBy)
+	})
+}
+
+func TestQwenWorkListModels401RefreshRetry(t *testing.T) {
+	initialTok := makeTestJWT(map[string]any{"sub": "u-refresh-1", "exp": time.Now().Add(time.Hour).Unix()})
+	refreshedTok := makeTestJWT(map[string]any{"sub": "u-refresh-1", "exp": time.Now().Add(2 * time.Hour).Unix()})
+
+	var chatModesCalls atomic.Int32
+	var refreshCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/adapter/user/account-context":
+			fmt.Fprint(w, `{"uid":"u-refresh-1"}`)
+		case "/api/v1/adapter/user/balance":
+			fmt.Fprint(w, `{"available":100,"total":100}`)
+		case "/api/v1/adapter/user/wallets":
+			fmt.Fprint(w, `[]`)
+		case "/api/v1/deviceToken/refresh":
+			refreshCalls.Add(1)
+			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"ory_rt_new_1","expires_in":7200}`, refreshedTok)
+		case qwenWorkChatModesPath:
+			n := chatModesCalls.Add(1)
+			if n == 1 {
+				require.Equal(t, "Bearer "+initialTok, r.Header.Get("Authorization"))
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			require.Equal(t, "Bearer "+refreshedTok, r.Header.Get("Authorization"))
+			fmt.Fprint(w, `{"schema_version":2,"catalog":[{"key":"deepseek-v4-flash","enable":true}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	wasmPath := filepath.Join(dir, "qoder_auth_wasm_bg.wasm")
+	require.NoError(t, os.WriteFile(wasmPath, buildSyntheticQwenWorkWasm(syntheticWasmOpts{}), 0o600))
+	p, err := NewProvider(schemas.QwenWork, &schemas.ProviderConfig{
+		NetworkConfig:      schemas.NetworkConfig{BaseURL: srv.URL, AllowPrivateNetwork: true},
+		LocalAccountConfig: &schemas.LocalAccountConfig{DataDir: filepath.Join(dir, "data"), WasmPath: wasmPath, WasmPoolSize: 1},
+	}, testLogger{})
+	require.NoError(t, err)
+	defer p.Close()
+
+	_, err = p.Account().ImportQwenWorkToken(context.Background(), QwenWorkImportRequest{
+		AccessToken:  initialTok,
+		RefreshToken: "ory_rt_old_1",
+		UID:          "u-refresh-1",
+	})
+	require.NoError(t, err)
+
+	res, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.EqualValues(t, 1, refreshCalls.Load())
+	require.EqualValues(t, 2, chatModesCalls.Load())
+	require.Len(t, res.Data, 1)
+	require.Equal(t, "qwenwork/deepseek-v4-flash", res.Data[0].ID)
+}
+
+func TestQwenWorkListModelsFallbackOnUpstreamErrors(t *testing.T) {
+	expectedPreset := make([]string, len(qwenWorkPresetModels))
+	for i, m := range qwenWorkPresetModels {
+		expectedPreset[i] = string(schemas.QwenWork) + "/" + m
+	}
+
+	assertPresetFallback := func(t *testing.T, res *schemas.BifrostListModelsResponse, bErr *schemas.BifrostError) {
+		t.Helper()
+		require.Nil(t, bErr)
+		require.NotNil(t, res)
+		got := make([]string, len(res.Data))
+		for i, m := range res.Data {
+			got[i] = m.ID
+		}
+		require.Equal(t, expectedPreset, got)
+	}
+
+	cases := []struct {
+		name      string
+		closeSrv  bool
+		writeResp func(w http.ResponseWriter)
+	}{
+		{
+			name: "http_404",
+			writeResp: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":"not found"}`)
+			},
+		},
+		{
+			name: "http_500_with_secret_body_redacted",
+			writeResp: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusInternalServerError)
+				fmt.Fprint(w, `{"message":"boom Bearer secret-token-123"}`)
+			},
+		},
+		{
+			name: "invalid_json",
+			writeResp: func(w http.ResponseWriter) {
+				fmt.Fprint(w, `{not valid json`)
+			},
+		},
+		{
+			name: "empty_or_all_disabled_catalog",
+			writeResp: func(w http.ResponseWriter) {
+				fmt.Fprint(w, `{"schema_version":2,"catalog":[{"key":"x","enable":false}]}`)
+			},
+		},
+		{
+			name: "oversized_response",
+			writeResp: func(w http.ResponseWriter) {
+				fmt.Fprint(w, `{"schema_version":2,"catalog":[{"key":"big","description":"`+strings.Repeat("a", maxAuthBytes+32)+`"}]}`)
+			},
+		},
+		{
+			name:     "connection_error",
+			closeSrv: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/api/v1/adapter/user/") {
+					fmt.Fprint(w, `{"uid":"u-err-1"}`)
+					return
+				}
+				if r.URL.Path == qwenWorkChatModesPath && tc.writeResp != nil {
+					tc.writeResp(w)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}))
+			defer srv.Close()
+
+			capLog := &capturingQwenLogger{}
+			dir := t.TempDir()
+			wasmPath := filepath.Join(dir, "qoder_auth_wasm_bg.wasm")
+			require.NoError(t, os.WriteFile(wasmPath, buildSyntheticQwenWorkWasm(syntheticWasmOpts{}), 0o600))
+			p, err := NewProvider(schemas.QwenWork, &schemas.ProviderConfig{
+				NetworkConfig:      schemas.NetworkConfig{BaseURL: srv.URL, AllowPrivateNetwork: true},
+				LocalAccountConfig: &schemas.LocalAccountConfig{DataDir: filepath.Join(dir, "data"), WasmPath: wasmPath, WasmPoolSize: 1},
+			}, capLog)
+			require.NoError(t, err)
+			defer p.Close()
+
+			tok := makeTestJWT(map[string]any{"sub": "u-err-1", "exp": time.Now().Add(time.Hour).Unix()})
+			_, err = p.Account().ImportQwenWorkToken(context.Background(), QwenWorkImportRequest{AccessToken: tok, UID: "u-err-1"})
+			require.NoError(t, err)
+
+			if tc.closeSrv {
+				srv.Close()
+			}
+
+			res, bErr := p.ListModels(testContext(t), nil, nil)
+			assertPresetFallback(t, res, bErr)
+
+			warns := capLog.snapshotWarns()
+			require.NotEmpty(t, warns)
+			for _, w := range warns {
+				require.NotContains(t, w, "secret-token-123")
+				require.NotContains(t, w, tok)
+			}
+		})
+	}
+}
+
+func TestQwenWorkListModelsCacheIdentityAndConcurrency(t *testing.T) {
+	var calls atomic.Int32
+	var activeCatalog atomic.Value
+	activeCatalog.Store(`{"schema_version":2,"catalog":[{"key":"deepseek-v4-pro","display_name":"DeepSeek V4 Pro"}]}`)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/adapter/user/account-context":
+			fmt.Fprint(w, `{}`)
+		case "/api/v1/adapter/user/balance":
+			fmt.Fprint(w, `{"available":100,"total":100}`)
+		case "/api/v1/adapter/user/wallets":
+			fmt.Fprint(w, `[]`)
+		case qwenWorkChatModesPath:
+			calls.Add(1)
+			payload := activeCatalog.Load().(string)
+			if payload == "ERR_500" {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			fmt.Fprint(w, payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p, _ := setupTestQwenProvider(t, srv.URL, nil)
+
+	// 1. Concurrent calls coalesce under modelMu and cache hit prevents extra upstream calls.
+	const workers = 16
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			res, bErr := p.ListModels(testContext(t), nil, nil)
+			require.Nil(t, bErr)
+			require.Len(t, res.Data, 1)
+			require.Equal(t, "qwenwork/deepseek-v4-pro", res.Data[0].ID)
+			// Mutate returned copy to verify deep clone isolation.
+			res.Data[0].ID = "mutated"
+			if res.Data[0].Name != nil {
+				*res.Data[0].Name = "mutated-name"
+			}
+		}()
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, calls.Load())
+
+	// Subsequent read still sees unmutated cached data without hitting upstream.
+	cached, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.Equal(t, "qwenwork/deepseek-v4-pro", cached.Data[0].ID)
+	require.Equal(t, "DeepSeek V4 Pro", *cached.Data[0].Name)
+	require.EqualValues(t, 1, calls.Load())
+
+	// 2. InvalidateModels forces a fresh upstream fetch.
+	activeCatalog.Store(`{"schema_version":2,"catalog":[{"key":"qwen3.8-max"}]}`)
+	p.InvalidateModels()
+	refreshed, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.EqualValues(t, 2, calls.Load())
+	require.Equal(t, "qwenwork/qwen3.8-max", refreshed.Data[0].ID)
+
+	// 3. Expired cache triggers fresh upstream fetch, and fallback response is also cached for TTL.
+	p.modelMu.Lock()
+	p.modelExpiry = time.Now().Add(-time.Second)
+	p.modelMu.Unlock()
+	activeCatalog.Store("ERR_500")
+	fallback1, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.Len(t, fallback1.Data, len(qwenWorkPresetModels))
+	require.EqualValues(t, 3, calls.Load())
+
+	fallback2, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.Len(t, fallback2.Data, len(qwenWorkPresetModels))
+	require.EqualValues(t, 3, calls.Load(), "fallback list should stay cached for TTL")
+
+	// 4. Switching account identity bypasses cache immediately.
+	activeCatalog.Store(`{"schema_version":2,"catalog":[{"key":"qwork-lite"}]}`)
+	tok2 := makeTestJWT(map[string]any{"sub": "u-infer-2", "exp": time.Now().Add(time.Hour).Unix()})
+	_, err := p.Account().ImportQwenWorkToken(context.Background(), QwenWorkImportRequest{
+		AccessToken:  tok2,
+		RefreshToken: "ory_rt_infer_2",
+		UID:          "u-infer-2",
+	})
+	require.NoError(t, err)
+	acct2Models, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.EqualValues(t, 4, calls.Load())
+	require.Len(t, acct2Models.Data, 1)
+	require.Equal(t, "qwenwork/qwork-lite", acct2Models.Data[0].ID)
+
+	// 5. Disconnected account returns configuration error.
+	require.NoError(t, p.Account().Disconnect())
+	_, disconnErr := p.ListModels(testContext(t), nil, nil)
+	require.NotNil(t, disconnErr)
+}
+
+func TestQwenWorkProbeModelsUsesDynamicCatalogWhenEmpty(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/adapter/user/account-context":
+			fmt.Fprint(w, `{"uid":"u-probe-dyn"}`)
+		case "/api/v1/adapter/user/balance":
+			fmt.Fprint(w, `{"available":100,"total":100}`)
+		case "/api/v1/adapter/user/wallets":
+			fmt.Fprint(w, `[]`)
+		case qwenWorkChatModesPath:
+			fmt.Fprint(w, `{"schema_version":2,"catalog":[{"key":"deepseek-v4-pro","enable":true}]}`)
+		case qwenWorkExpectedInferPath:
+			require.Equal(t, "deepseek-v4-pro", r.Header.Get("X-Model-Key"))
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"id\":\"p1\",\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}]}\n\n")
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p, _ := setupTestQwenProvider(t, srv.URL, nil)
+	res, err := p.ProbeQwenWorkModels(context.Background(), nil)
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	require.Equal(t, "deepseek-v4-pro", res.Results[0].Model)
+	require.Equal(t, "available", res.Results[0].Status)
 }
