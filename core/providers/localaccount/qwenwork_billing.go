@@ -481,7 +481,14 @@ func (p *Provider) ProbeQwenWorkModels(ctx context.Context, models []string) (*Q
 	seen := make(map[string]bool)
 	sourceList := models
 	if len(sourceList) == 0 {
-		sourceList = qwenWorkPresetModels
+		if listed, listErr := p.qwenListModelsContext(ctx); listErr == nil && listed != nil && len(listed.Data) > 0 {
+			sourceList = make([]string, 0, len(listed.Data))
+			for _, m := range listed.Data {
+				sourceList = append(sourceList, m.ID)
+			}
+		} else {
+			sourceList = qwenWorkPresetModels
+		}
 	}
 	for _, m := range sourceList {
 		trimmed := stripQwenWorkModelPrefix(m)
