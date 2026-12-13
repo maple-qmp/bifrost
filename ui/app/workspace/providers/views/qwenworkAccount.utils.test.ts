@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	classifyLoginPollError,
 	describeWasmStatus,
 	formatCreditsSummary,
+	formatLoginCountdown,
 	formatModelProbeStatus,
 	formatQwenCheckinStatus,
 	formatSafeTimestamp,
@@ -126,6 +128,45 @@ describe("qwenworkAccount.utils", () => {
 			expect(formatSafeTimestamp(undefined)).toBe("");
 			expect(formatSafeTimestamp(Number.NaN)).toBe("");
 			expect(formatSafeTimestamp(1_700_000_000)).not.toBe("");
+		});
+	});
+
+	describe("classifyLoginPollError and formatLoginCountdown", () => {
+		it("tolerates transient errors below threshold and stops on terminal or threshold errors", () => {
+			expect(classifyLoginPollError({ status: 502, message: "bad gateway" }, 1)).toEqual({
+				fatal: false,
+				message: "bad gateway",
+			});
+			expect(classifyLoginPollError({ status: 400, message: "qwenwork login poll request failed" }, 4)).toEqual({
+				fatal: false,
+				message: "qwenwork login poll request failed",
+			});
+			expect(classifyLoginPollError({ status: 400, message: "qwenwork login poll request failed" }, 5)).toEqual({
+				fatal: true,
+				message: "qwenwork login poll request failed",
+			});
+			expect(classifyLoginPollError({ status: 401, message: "unauthorized" }, 1)).toEqual({
+				fatal: true,
+				message: "unauthorized",
+			});
+			expect(classifyLoginPollError("QwenWork login session expired; start login again", 1)).toEqual({
+				fatal: true,
+				message: "QwenWork login session expired; start login again",
+			});
+			expect(classifyLoginPollError({ status: 400, message: "qwenwork login code_challenge_method mismatch" }, 1)).toEqual({
+				fatal: true,
+				message: "qwenwork login code_challenge_method mismatch",
+			});
+			expect(classifyLoginPollError({ status: 400, message: "login session was replaced or cancelled" }, 1)).toEqual({
+				fatal: true,
+				message: "login session was replaced or cancelled",
+			});
+		});
+
+		it("formats countdown seconds cleanly", () => {
+			expect(formatLoginCountdown(300)).toBe("5:00");
+			expect(formatLoginCountdown(65)).toBe("1:05");
+			expect(formatLoginCountdown(-3)).toBe("0:00");
 		});
 	});
 });

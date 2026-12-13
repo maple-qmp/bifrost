@@ -161,19 +161,38 @@ func TestQwenWorkPKCELoginPollAndFingerprintRotate(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/deviceToken/poll":
+			require.NotEmpty(t, r.Header.Get("X-QwenWork-Platform"))
+			require.NotEmpty(t, r.Header.Get("X-QwenWork-Arch"))
+			require.Equal(t, "stable", r.Header.Get("X-QwenWork-Channel"))
+			require.Equal(t, "standard", r.Header.Get("X-QwenWork-App-Mode"))
+			require.True(t, strings.HasPrefix(r.Header.Get("User-Agent"), "QwenWork/"))
+
 			n := pollCalls.Add(1)
 			require.Equal(t, capturedNonce, r.URL.Query().Get("nonce"))
 			verifier := r.URL.Query().Get("verifier")
 			require.NotEmpty(t, verifier)
 			sum := sha256.Sum256([]byte(verifier))
 			require.Equal(t, capturedChallenge, base64.RawURLEncoding.EncodeToString(sum[:]))
-			if n == 1 {
+			switch n {
+			case 1:
 				w.WriteHeader(http.StatusNotFound)
 				return
+			case 2:
+				// String code "NOT_FOUND" / null data envelope should stay pending.
+				fmt.Fprint(w, `{"code":"NOT_FOUND","status":"pending","data":null}`)
+				return
+			case 3:
+				// Transient 503 without failed state/reason header should stay pending.
+				w.Header().Set("x-device-flow-state", "pending")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
 			}
-			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"ory_rt_pkce_1","expires_in":3600,"nonce":%q}`, tok, capturedNonce)
+			// Real 2.5.2 payload shape: token + ISO-8601 expires_at / refresh_token_expires_at + code_challenge_method.
+			fmt.Fprintf(w, `{"token":%q,"refresh_token":"ory_rt_pkce_1","expires_at":"2026-12-13T05:00:00Z","refresh_token_expires_at":"2027-01-13T05:00:00Z","nonce":%q,"code_challenge":%q,"code_challenge_method":"S256","user_id":"u-pkce-1"}`, tok, capturedNonce, capturedChallenge)
 		case "/api/v1/adapter/user/account-context":
-			w.WriteHeader(http.StatusForbidden) // verify JWT fallback works on 403
+			require.Equal(t, "user,plan,quota,page,data_sharing", r.URL.Query().Get("include"))
+			// Nested 2.5.2 account-context envelope with string code and numeric user id.
+			fmt.Fprint(w, `{"code":"ok","data":{"user":{"id":987654,"email":"bob@example.com","username":"Bob","orgId":42},"plan":{"name":"Pro"}}}`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -193,26 +212,34 @@ func TestQwenWorkPKCELoginPollAndFingerprintRotate(t *testing.T) {
 	u, err := url.Parse(start.URL)
 	require.NoError(t, err)
 	require.Equal(t, "/device/selectAccounts", u.Path)
-	capturedChallenge = u.Query().Get("code_challenge")
+	capturedChallenge = u.Query().Get("challenge")
 	capturedNonce = u.Query().Get("nonce")
 	require.NotEmpty(t, capturedChallenge)
-	require.NotEmpty(t, capturedNonce)
-	require.Equal(t, "S256", u.Query().Get("code_challenge_method"))
+	require.Empty(t, u.Query().Get("code_challenge"))
+	require.Equal(t, "S256", u.Query().Get("challenge_method"))
+	require.Len(t, capturedNonce, 36, "nonce must be UUID format")
 
-	// First poll -> pending.
-	p1, err := mgr.PollQwenWorkLogin(ctx, start.SessionID)
-	require.NoError(t, err)
-	require.Equal(t, "pending", p1.Status)
-	require.False(t, p1.Account.Connected)
+	// Polls 1..3 -> pending (404, string-code envelope, transient 503).
+	for i := 0; i < 3; i++ {
+		pPending, pErr := mgr.PollQwenWorkLogin(ctx, start.SessionID)
+		require.NoError(t, pErr)
+		require.Equal(t, "pending", pPending.Status)
+		require.False(t, pPending.Account.Connected)
+	}
 
-	// Second poll -> completed.
+	// Poll 4 -> completed with 2.5.2 token + nested account-context.
 	p2, err := mgr.PollQwenWorkLogin(ctx, start.SessionID)
 	require.NoError(t, err)
 	require.Equal(t, "completed", p2.Status)
 	require.True(t, p2.Account.Connected)
+	require.Equal(t, "b***@example.com", p2.Account.Identity)
 	require.NotNil(t, p2.Account.Fingerprint)
 	require.Equal(t, 0, p2.Account.Fingerprint.Rotated)
 	firstMasked := p2.Account.Fingerprint.MachineID
+	require.Greater(t, p2.Account.ExpiresAt, int64(0))
+
+	// Verify daily origin resolves to dot-separated daily.gateway.qwenwork.cn.
+	require.Equal(t, "https://daily.gateway.qwenwork.cn", resolveQwenWorkOrigin("daily"))
 
 	// Rotate fingerprint changes machineID and increments rotated count.
 	rotSt, err := mgr.RotateQwenWorkFingerprint()
@@ -238,7 +265,7 @@ func TestQwenWorkSingleflightRefreshAndRedaction(t *testing.T) {
 		case "/api/v1/deviceToken/refresh":
 			refreshCalls.Add(1)
 			time.Sleep(40 * time.Millisecond)
-			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"ory_rt_rotated_2","expires_in":7200}`, freshTok)
+			fmt.Fprintf(w, `{"device_token":%q,"refresh_token":"ory_rt_rotated_2","expires_in":7200,"refresh_token_expires_at":"2027-01-13T05:00:00Z"}`, freshTok)
 		case "/api/v1/adapter/user/account-context":
 			fmt.Fprint(w, `{"uid":"u-sf-1","email":"carol@example.com"}`)
 		default:
@@ -282,11 +309,38 @@ func TestQwenWorkSingleflightRefreshAndRedaction(t *testing.T) {
 	}
 	require.Equal(t, int32(1), refreshCalls.Load())
 
-	// Verify redactor removes Bearer tokens, JWTs, ory_rt_ tokens, and truncates long errors.
-	dirty := "failed with Bearer secret123 and " + freshTok + " and ory_rt_abc123 " + strings.Repeat("x", 600)
+	// Verify redactor removes Bearer tokens, JWTs, ory_rt_/ory_at_ tokens, JSON secrets, and truncates long errors.
+	dirty := `failed with Bearer secret123 and ` + freshTok + ` and ory_rt_abc123 and ory_at_xyz789 {"token":"opaque-tok","device_token":"dev-tok","accessToken":"cam-acc","refreshToken":"cam-ref"} ` + strings.Repeat("x", 600)
 	clean := redactQwenWorkError(dirty)
 	require.NotContains(t, clean, "secret123")
 	require.NotContains(t, clean, freshTok)
 	require.NotContains(t, clean, "ory_rt_abc123")
+	require.NotContains(t, clean, "ory_at_xyz789")
+	require.NotContains(t, clean, "opaque-tok")
+	require.NotContains(t, clean, "dev-tok")
+	require.NotContains(t, clean, "cam-acc")
+	require.NotContains(t, clean, "cam-ref")
 	require.LessOrEqual(t, len([]rune(clean)), 500)
+}
+
+func TestQwenWorkTokenGrantScalarDataField(t *testing.T) {
+	t.Run("pending response with empty scalar data", func(t *testing.T) {
+		grant, err := parseQwenWorkTokenGrant([]byte(`{"code":"NOT_FOUND","status":"pending","data":""}`))
+		require.NoError(t, err)
+		require.Empty(t, grant.AccessToken)
+		require.Equal(t, "pending", grant.Status)
+	})
+
+	t.Run("success response with empty scalar data does not shadow outer token", func(t *testing.T) {
+		grant, err := parseQwenWorkTokenGrant([]byte(`{"code":"ok","token":"tok-1","refresh_token":"ref-1","data":""}`))
+		require.NoError(t, err)
+		require.Equal(t, "tok-1", grant.AccessToken)
+		require.Equal(t, "ref-1", grant.RefreshToken)
+	})
+
+	t.Run("success response prefers device_token over token", func(t *testing.T) {
+		grant, err := parseQwenWorkTokenGrant([]byte(`{"code":"ok","device_token":"dev-1","token":"tok-1","data":""}`))
+		require.NoError(t, err)
+		require.Equal(t, "dev-1", grant.AccessToken)
+	})
 }

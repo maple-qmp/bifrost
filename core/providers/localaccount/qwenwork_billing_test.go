@@ -25,9 +25,9 @@ func TestQwenWorkCreditsWalletsAndDailyClaim404(t *testing.T) {
 		case "/api/v1/adapter/user/account-context":
 			fmt.Fprint(w, `{"uid":"u-bill-1","email":"bill@example.com","plan":"Pro"}`)
 		case "/api/v1/adapter/user/balance":
-			fmt.Fprint(w, `{"data":{"available":1200,"used":300,"total":1500,"frozen":50}}`)
+			fmt.Fprint(w, `{"code":"ok","data":{"balance":1200,"used":300,"total":1500,"freeze_credit":50}}`)
 		case "/api/v1/adapter/user/wallets":
-			fmt.Fprint(w, `{"data":{"wallets":[{"id":"w1","kind":"monthly","name":"Monthly Quota","balance":1000,"frozen":50,"valid_to":1800000000},{"id":"w2","kind":"bonus","name":"Bonus","balance":200,"valid_to":"2027-01-01T00:00:00Z"}]}}`)
+			fmt.Fprint(w, `{"code":"ok","data":{"active_wallets":{"wallets":[{"id":"w1","wallet_type":"monthly","name":"Monthly Quota","balance":1000,"frozen":50,"valid_to":1800000000},{"id":"w2","wallet_type":"bonus","name":"Bonus","balance":200,"valid_to":"2027-01-01T00:00:00Z"}]}}}`)
 		case "/api/v1/adapter/user/daily-credit-notice/claim":
 			claimMethod = r.Method
 			b, _ := io.ReadAll(r.Body)
