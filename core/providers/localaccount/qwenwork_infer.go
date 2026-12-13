@@ -25,10 +25,12 @@ import (
 const (
 	qwenWorkDefaultMaxTokens         = 8192
 	qwenWorkMaxTokensCap             = 32000
+	qwenWorkDefaultMaxInputTokens    = 200000
 	qwenWorkDefaultFirstByteTimeoutS = 45
 	qwenWorkDefaultStreamIdleTimeout = 60
 	maxQwenWorkSSEEventBytes         = 8 << 20
 	maxQwenWorkBodyUnwrapDepth       = 6
+	maxQwenWorkEventlessPreviewBytes = 2048
 )
 
 var qwenWorkPresetModels = []string{
@@ -83,9 +85,47 @@ func (p *Provider) qwenListModels(ctx *schemas.BifrostContext) (*schemas.Bifrost
 	return &cp, nil
 }
 
+type qwenWorkEnvelope struct {
+	Body      string
+	ModelKey  string
+	RequestID string
+	SessionID string
+}
+
 func buildQwenWorkEnvelope(r *schemas.BifrostChatRequest) (string, string, error) {
+	env, err := buildQwenWorkEnvelopeDetail(r)
+	if err != nil {
+		return "", "", err
+	}
+	return env.Body, env.ModelKey, nil
+}
+
+func extractQwenContentBlocksText(blocks []schemas.ChatContentBlock) string {
+	var parts []string
+	for _, blk := range blocks {
+		if blk.Text != nil && *blk.Text != "" {
+			parts = append(parts, *blk.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func extractQwenMessageText(m schemas.ChatMessage) string {
+	if m.Content == nil {
+		return ""
+	}
+	if m.Content.ContentStr != nil {
+		return *m.Content.ContentStr
+	}
+	if len(m.Content.ContentBlocks) > 0 {
+		return extractQwenContentBlocksText(m.Content.ContentBlocks)
+	}
+	return ""
+}
+
+func buildQwenWorkEnvelopeDetail(r *schemas.BifrostChatRequest) (qwenWorkEnvelope, error) {
 	if r == nil || len(r.Input) == 0 {
-		return "", "", errors.New("qwenwork inference requires input messages")
+		return qwenWorkEnvelope{}, errors.New("qwenwork inference requires input messages")
 	}
 	modelKey := stripQwenWorkModelPrefix(r.Model)
 	if modelKey == "" {
@@ -94,6 +134,9 @@ func buildQwenWorkEnvelope(r *schemas.BifrostChatRequest) (string, string, error
 
 	seenToolCalls := make(map[string]bool)
 	messages := make([]map[string]any, 0, len(r.Input))
+	var systemParts []string
+	var lastUserText string
+
 	for _, m := range r.Input {
 		role := string(m.Role)
 		if m.Role == schemas.ChatMessageRoleDeveloper {
@@ -101,6 +144,14 @@ func buildQwenWorkEnvelope(r *schemas.BifrostChatRequest) (string, string, error
 		}
 		if role == "" {
 			role = string(schemas.ChatMessageRoleUser)
+		}
+
+		msgText := extractQwenMessageText(m)
+		if role == string(schemas.ChatMessageRoleSystem) && msgText != "" {
+			systemParts = append(systemParts, msgText)
+		}
+		if role == string(schemas.ChatMessageRoleUser) && msgText != "" {
+			lastUserText = msgText
 		}
 
 		msgObj := map[string]any{
@@ -158,10 +209,10 @@ func buildQwenWorkEnvelope(r *schemas.BifrostChatRequest) (string, string, error
 				callID = strings.TrimSpace(*m.ChatToolMessage.ToolCallID)
 			}
 			if callID == "" {
-				return "", "", errors.New("tool message missing tool_call_id")
+				return qwenWorkEnvelope{}, errors.New("tool message missing tool_call_id")
 			}
 			if !seenToolCalls[callID] {
-				return "", "", fmt.Errorf("tool message tool_call_id %q does not match any preceding assistant tool_calls", callID)
+				return qwenWorkEnvelope{}, fmt.Errorf("tool message tool_call_id %q does not match any preceding assistant tool_calls", callID)
 			}
 			msgObj["tool_call_id"] = callID
 		}
@@ -177,28 +228,14 @@ func buildQwenWorkEnvelope(r *schemas.BifrostChatRequest) (string, string, error
 		maxTokens = qwenWorkMaxTokensCap
 	}
 
-	modelConfig := map[string]any{
-		"model": modelKey,
+	isReasoning := false
+	parameters := map[string]any{
+		"max_tokens": maxTokens,
 	}
-	payload := map[string]any{
-		"session_type": "qoder_work",
-		"agent_id":     "agent_common",
-		"task_id":      "common",
-		"business": map[string]any{
-			"product": "qoder_work",
-			"type":    "agent",
-			"version": "1",
-		},
-		"model":        modelKey,
-		"model_config": modelConfig,
-		"stream":       true,
-		"messages":     messages,
-		"max_tokens":   maxTokens,
-	}
+	tools := make([]schemas.ChatTool, 0)
 
 	if r.Params != nil {
 		if len(r.Params.Tools) > 0 {
-			tools := make([]schemas.ChatTool, 0, len(r.Params.Tools))
 			for _, tool := range r.Params.Tools {
 				if strings.HasPrefix(string(tool.Type), "tool_search") {
 					continue
@@ -219,44 +256,107 @@ func buildQwenWorkEnvelope(r *schemas.BifrostChatRequest) (string, string, error
 				tools = append(tools, tool)
 			}
 			if len(tools) > 0 {
-				payload["tools"] = tools
 				if r.Params.ToolChoice != nil {
-					payload["tool_choice"] = r.Params.ToolChoice
+					parameters["tool_choice"] = r.Params.ToolChoice
 				}
 				if r.Params.ParallelToolCalls != nil {
-					payload["parallel_tool_calls"] = *r.Params.ParallelToolCalls
+					parameters["parallel_tool_calls"] = *r.Params.ParallelToolCalls
 				}
 			}
 		}
 		if r.Params.Temperature != nil {
-			payload["temperature"] = *r.Params.Temperature
+			parameters["temperature"] = *r.Params.Temperature
 		}
 		if r.Params.TopP != nil {
-			payload["top_p"] = *r.Params.TopP
+			parameters["top_p"] = *r.Params.TopP
 		}
 		if len(r.Params.Stop) > 0 {
-			payload["stop"] = r.Params.Stop
+			parameters["stop"] = r.Params.Stop
 		}
 		if r.Params.Seed != nil {
-			payload["seed"] = *r.Params.Seed
+			parameters["seed"] = *r.Params.Seed
 		}
 		if r.Params.ResponseFormat != nil {
-			payload["response_format"] = r.Params.ResponseFormat
+			parameters["response_format"] = r.Params.ResponseFormat
 		}
 		if r.Params.Reasoning != nil && r.Params.Reasoning.Effort != nil {
 			effort := strings.ToLower(strings.TrimSpace(*r.Params.Reasoning.Effort))
 			if effort != "" && effort != "none" && effort != "off" {
-				modelConfig["is_reasoning"] = true
-				payload["reasoning_effort"] = effort
+				isReasoning = true
+				parameters["reasoning_effort"] = effort
+				parameters["enable_thinking"] = true
+			} else if effort == "none" || effort == "off" {
+				parameters["reasoning_effort"] = "none"
+				parameters["enable_thinking"] = false
 			}
 		}
 	}
 
+	modelConfig := map[string]any{
+		"key":              modelKey,
+		"display_name":     modelKey,
+		"model":            "",
+		"format":           "openai",
+		"is_vl":            false,
+		"is_reasoning":     isReasoning,
+		"api_key":          "",
+		"url":              "",
+		"source":           "system",
+		"max_input_tokens": qwenWorkDefaultMaxInputTokens,
+	}
+
+	requestID := uuid.NewString()
+	sessionID := uuid.NewString()
+	systemText := strings.Join(systemParts, "\n\n")
+
+	payload := map[string]any{
+		"request_id":       requestID,
+		"request_set_id":   requestID,
+		"chat_record_id":   requestID,
+		"session_id":       sessionID,
+		"session_type":     "qoder_work",
+		"agent_id":         "agent_common",
+		"task_id":          "common",
+		"chat_task":        "FREE_INPUT",
+		"is_reply":         true,
+		"is_retry":         false,
+		"source":           1,
+		"version":          "3",
+		"aliyun_user_type": "",
+		"stream":           true,
+		"system":           systemText,
+		"messages":         messages,
+		"tools":            tools,
+		"parameters":       parameters,
+		"model_config":     modelConfig,
+		"chat_context": map[string]any{
+			"text":     lastUserText,
+			"features": []any{},
+			"extra": map[string]any{
+				"context":         []any{},
+				"modelConfig":     map[string]any{"key": modelKey, "is_reasoning": isReasoning},
+				"originalContent": lastUserText,
+			},
+			"chatPrompt": "",
+			"imageUrls":  nil,
+		},
+		"business": map[string]any{
+			"product": "qoder_work",
+			"type":    "agent",
+			"version": "1",
+		},
+	}
+
 	raw, err := schemas.MarshalSorted(payload)
 	if err != nil {
-		return "", "", err
+		return qwenWorkEnvelope{}, err
 	}
-	return string(raw), modelKey, nil
+	return qwenWorkEnvelope{
+		Body:      string(raw),
+		ModelKey:  modelKey,
+		RequestID: requestID,
+		SessionID: sessionID,
+	}, nil
 }
 
 func isLoopbackBaseURL(raw string) (*url.URL, bool) {
@@ -293,7 +393,7 @@ func qwenSignBaseAndRewrite(configuredBase, credOrigin string) (signBase string,
 	return qwenWorkBaseURL(defaultQwenWorkGatewayHost), nil
 }
 
-func (p *Provider) signQwenWorkRequest(ctx context.Context, cred *qwenWorkCredSnapshot, modelKey, envelopeJSON string) (string, map[string]string, string, *schemas.BifrostError) {
+func (p *Provider) signQwenWorkRequest(ctx context.Context, cred *qwenWorkCredSnapshot, modelKey, envelopeJSON, requestID, sessionID string) (string, map[string]string, string, *schemas.BifrostError) {
 	signer := p.account.qwenSigner
 	if signer == nil {
 		return "", nil, "", qwenWasmUnavailableError(QwenWorkWasmStatus{
@@ -356,7 +456,17 @@ func (p *Provider) signQwenWorkRequest(ctx context.Context, cred *qwenWorkCredSn
 	if headers["X-Model-Source"] == "" {
 		headers["X-Model-Source"] = "system"
 	}
-	headers["X-Request-Id"] = uuid.NewString()
+	if requestID == "" {
+		requestID = uuid.NewString()
+	}
+	if sessionID == "" {
+		sessionID = uuid.NewString()
+	}
+	headers["X-Request-Id"] = requestID
+	headers["X-Session-ID"] = sessionID
+	if headers["Accept"] == "" {
+		headers["Accept"] = "text/event-stream"
+	}
 	headers["X-QwenWork-Version"] = clientVer
 	headers["X-QwenWork-Release-Version"] = releaseVer
 	if build := qwenBuildNumberFromRelease(releaseVer); build != "" {
@@ -462,11 +572,13 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 		}
 	}
 
-	envelopeJSON, modelKey, convErr := buildQwenWorkEnvelope(r)
+	env, convErr := buildQwenWorkEnvelopeDetail(r)
 	if convErr != nil {
 		releaseFallbackState()
 		return nil, providerUtils.NewBifrostBadRequestError(convErr.Error())
 	}
+	envelopeJSON := env.Body
+	modelKey := env.ModelKey
 
 	cred, err := p.account.qwenWorkSession(ctx, false)
 	if err != nil {
@@ -498,7 +610,7 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 			}
 		}
 
-		targetURL, headers, signedBody, signErr := p.signQwenWorkRequest(ctx, cred, modelKey, envelopeJSON)
+		targetURL, headers, signedBody, signErr := p.signQwenWorkRequest(ctx, cred, modelKey, envelopeJSON, env.RequestID, env.SessionID)
 		if signErr != nil {
 			releaseFallbackState()
 			return nil, signErr
@@ -607,7 +719,10 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 			return
 		}
 
+		upstreamStatus := resp.StatusCode()
+		upstreamContentType := string(resp.Header.ContentType())
 		br := bufio.NewReaderSize(reader, 8*1024)
+		sseReader := newQwenSSEStreamReader(br, maxQwenWorkSSEEventBytes)
 		chunkIndex := -1
 		usage := &schemas.BifrostLLMUsage{}
 		ctx.SetValue(schemas.BifrostContextKeyStreamAccumulatedUsage, usage)
@@ -622,12 +737,25 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 		var pendingFinalEvent *schemas.BifrostResponsesStreamResponse
 		usageSeen := false
 		sawDone := false
+		parsedChunks := 0
+		ignoredEvents := 0
+		parseErrors := 0
+		lastEventName := ""
+
+		failWithBifrostErr := func(bErr *schemas.BifrostError) {
+			if bErr != nil && bErr.StatusCode != nil && *bErr.StatusCode == http.StatusTooManyRequests {
+				retryAfter := parseRetryAfterSeconds(string(resp.Header.Peek("Retry-After")))
+				p.account.qwenCooldown.Note(cred.Identity, modelKey, retryAfter)
+			}
+			ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+			providerUtils.ProcessAndSendBifrostError(ctx, hook, providerUtils.EnrichError(ctx, bErr, []byte(envelopeJSON), nil, false, false, latency), responseChan, p.logger, final)
+		}
 
 		for {
 			if ctx.Err() != nil {
 				return
 			}
-			rawEvent, readErr := readNextQwenWorkSSEData(br, maxQwenWorkSSEEventBytes)
+			sseEv, readErr := sseReader.Next()
 			if readErr != nil {
 				if ctx.Err() != nil {
 					return
@@ -644,8 +772,15 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 				ctx.SetValue(schemas.BifrostContextKeyStreamBodyExhausted, true)
 				break
 			}
+			if sseEv.Event != "" {
+				lastEventName = sseEv.Event
+			}
 
-			unwrapped, isDone, unwrapErr := unwrapQwenWorkPayload(rawEvent)
+			unwrapped, isDone, apiErr, unwrapErr := unwrapQwenWorkEvent(sseEv.Data, sseEv.Event)
+			if apiErr != nil {
+				failWithBifrostErr(apiErr)
+				return
+			}
 			if unwrapErr != nil {
 				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
 				providerUtils.ProcessAndSendBifrostError(ctx, hook, providerUtils.NewBifrostOperationError(redactQwenWorkError(unwrapErr.Error()), nil), responseChan, p.logger, final)
@@ -656,20 +791,24 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 				break
 			}
 			if len(unwrapped) == 0 {
+				ignoredEvents++
 				continue
 			}
 
 			if streamErr := parseQwenWorkSSEError(unwrapped); streamErr != nil {
-				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-				providerUtils.ProcessAndSendBifrostError(ctx, hook, providerUtils.EnrichError(ctx, streamErr, []byte(envelopeJSON), nil, false, false, latency), responseChan, p.logger, final)
+				failWithBifrostErr(streamErr)
 				return
 			}
 
 			var response schemas.BifrostChatResponse
 			if umErr := sonic.Unmarshal(unwrapped, &response); umErr != nil {
-				p.logger.Warn("Failed to parse QwenWork stream response: %v", umErr)
+				parseErrors++
+				if p.logger != nil {
+					p.logger.Warn("Failed to parse QwenWork stream response: %v", umErr)
+				}
 				continue
 			}
+			parsedChunks++
 
 			response.Usage.PreserveTokenCountZeros(unwrapped, "usage.prompt_tokens", "usage.completion_tokens")
 			if response.Choices == nil {
@@ -677,8 +816,22 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 			}
 			response.Usage.NormalizeReasoningTokens()
 			for i := range response.Choices {
-				if response.Choices[i].ChatStreamResponseChoice != nil {
-					response.Choices[i].ChatNonStreamResponseChoice = nil
+				promoteQwenNonStreamChoice(&response.Choices[i])
+				if response.Choices[i].FinishReason != nil {
+					fr := strings.TrimSpace(*response.Choices[i].FinishReason)
+					if fr == "" || strings.EqualFold(fr, "null") {
+						response.Choices[i].FinishReason = nil
+					} else if fr == "model_context_window_exceeded" {
+						statusCode := http.StatusRequestEntityTooLarge
+						failWithBifrostErr(&schemas.BifrostError{
+							IsBifrostError: false,
+							StatusCode:     &statusCode,
+							Error: &schemas.ErrorField{
+								Message: "Model context window exceeded (finish_reason)",
+							},
+						})
+						return
+					}
 				}
 			}
 
@@ -774,6 +927,33 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 		}
 
 		if !sawFinishReason {
+			eventlessPreview := sseReader.EventlessPreview()
+			diagPreview := ""
+			if sseReader.EventCount() == 0 && len(eventlessPreview) > 0 {
+				diagPreview = truncateQwenRunes(redactQwenWorkError(string(eventlessPreview)), 240)
+			}
+			if p.logger != nil {
+				p.logger.Warn(
+					"qwenwork stream ended without finish_reason: model=%s status=%d content_type=%s sse_events=%d parsed_chunks=%d ignored_events=%d parse_errors=%d body_bytes=%d saw_done=%v last_event=%s preview=%s",
+					modelKey,
+					upstreamStatus,
+					upstreamContentType,
+					sseReader.EventCount(),
+					parsedChunks,
+					ignoredEvents,
+					parseErrors,
+					sseReader.BodyBytes(),
+					sawDone,
+					lastEventName,
+					diagPreview,
+				)
+			}
+			if sseReader.EventCount() == 0 && len(eventlessPreview) > 0 {
+				if evErr := parseQwenWorkEventlessBody(eventlessPreview); evErr != nil {
+					failWithBifrostErr(evErr)
+					return
+				}
+			}
 			msg := "upstream QwenWork stream terminated before finish_reason"
 			if sawDone {
 				msg = "upstream QwenWork stream terminated with [DONE] before finish_reason"
@@ -808,39 +988,184 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 	return responseChan, nil
 }
 
-func readNextQwenWorkSSEData(br *bufio.Reader, maxBytes int) ([]byte, error) {
+type qwenSSEEvent struct {
+	Event string
+	Data  []byte
+}
+
+type qwenSSEStreamReader struct {
+	br             *bufio.Reader
+	maxBytes       int
+	bodyBytes      int
+	sseEventCount  int
+	eventlessBytes bytes.Buffer
+	eof            bool
+}
+
+func newQwenSSEStreamReader(br *bufio.Reader, maxBytes int) *qwenSSEStreamReader {
+	return &qwenSSEStreamReader{
+		br:       br,
+		maxBytes: maxBytes,
+	}
+}
+
+func (r *qwenSSEStreamReader) EventCount() int {
+	return r.sseEventCount
+}
+
+func (r *qwenSSEStreamReader) BodyBytes() int {
+	return r.bodyBytes
+}
+
+func (r *qwenSSEStreamReader) EventlessPreview() []byte {
+	return bytes.TrimSpace(r.eventlessBytes.Bytes())
+}
+
+func (r *qwenSSEStreamReader) recordEventlessLine(line []byte) {
+	if r.sseEventCount > 0 || len(line) == 0 {
+		return
+	}
+	rem := maxQwenWorkEventlessPreviewBytes - r.eventlessBytes.Len()
+	if rem <= 0 {
+		return
+	}
+	if r.eventlessBytes.Len() > 0 && rem > 1 {
+		r.eventlessBytes.WriteByte('\n')
+		rem--
+	}
+	if len(line) > rem {
+		r.eventlessBytes.Write(line[:rem])
+		return
+	}
+	r.eventlessBytes.Write(line)
+}
+
+func (r *qwenSSEStreamReader) Next() (qwenSSEEvent, error) {
+	if r.eof {
+		return qwenSSEEvent{}, io.EOF
+	}
+	var eventName string
+	var dataLines [][]byte
+	dataLen := 0
+	hasEventField := false
+
 	for {
-		line, err := readBoundedLine(br, maxBytes)
+		line, err := readBoundedLine(r.br, r.maxBytes)
+		r.bodyBytes += len(line)
 		if err != nil && err != io.EOF {
-			return nil, err
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			if err == io.EOF {
-				return nil, io.EOF
-			}
-			continue
-		}
-		if trimmed[0] == ':' {
-			if err == io.EOF {
-				return nil, io.EOF
-			}
-			continue
-		}
-		if bytes.HasPrefix(trimmed, []byte("data:")) {
-			payload := bytes.TrimSpace(trimmed[len("data:"):])
-			if len(payload) == 0 {
-				if err == io.EOF {
-					return nil, io.EOF
-				}
-				continue
-			}
-			return payload, nil
+			return qwenSSEEvent{}, err
 		}
 		if err == io.EOF {
-			return nil, io.EOF
+			r.eof = true
+		}
+
+		trimmedEOL := bytes.TrimRight(line, "\r\n")
+		if len(trimmedEOL) == 0 {
+			if len(dataLines) > 0 {
+				r.sseEventCount++
+				r.eventlessBytes.Reset()
+				return qwenSSEEvent{
+					Event: eventName,
+					Data:  bytes.Join(dataLines, []byte("\n")),
+				}, nil
+			}
+			if hasEventField {
+				r.sseEventCount++
+				r.eventlessBytes.Reset()
+			}
+			eventName = ""
+			hasEventField = false
+			if r.eof {
+				return qwenSSEEvent{}, io.EOF
+			}
+			continue
+		}
+
+		if trimmedEOL[0] == ':' {
+			if r.eof {
+				if len(dataLines) > 0 {
+					r.sseEventCount++
+					r.eventlessBytes.Reset()
+					return qwenSSEEvent{
+						Event: eventName,
+						Data:  bytes.Join(dataLines, []byte("\n")),
+					}, nil
+				}
+				return qwenSSEEvent{}, io.EOF
+			}
+			continue
+		}
+
+		colon := bytes.IndexByte(trimmedEOL, ':')
+		if colon == -1 {
+			if len(dataLines) == 0 && !hasEventField {
+				r.recordEventlessLine(trimmedEOL)
+			}
+			if r.eof {
+				if len(dataLines) > 0 {
+					r.sseEventCount++
+					r.eventlessBytes.Reset()
+					return qwenSSEEvent{
+						Event: eventName,
+						Data:  bytes.Join(dataLines, []byte("\n")),
+					}, nil
+				}
+				return qwenSSEEvent{}, io.EOF
+			}
+			continue
+		}
+
+		field := string(trimmedEOL[:colon])
+		val := trimmedEOL[colon+1:]
+		if len(val) > 0 && val[0] == ' ' {
+			val = val[1:]
+		}
+
+		switch field {
+		case "data":
+			if len(dataLines) > 0 {
+				dataLen++
+			}
+			dataLen += len(val)
+			if dataLen > r.maxBytes {
+				return qwenSSEEvent{}, fmt.Errorf("qwenwork SSE event exceeds %d bytes limit", r.maxBytes)
+			}
+			cp := make([]byte, len(val))
+			copy(cp, val)
+			dataLines = append(dataLines, cp)
+			hasEventField = true
+		case "event":
+			eventName = strings.TrimSpace(string(val))
+			hasEventField = true
+		case "id", "retry":
+			hasEventField = true
+		default:
+			// Plain non-SSE JSON lines contain ':' (e.g. {"code":"..."}), so preserve them for eventless error extraction.
+			if len(dataLines) == 0 && !hasEventField {
+				r.recordEventlessLine(trimmedEOL)
+			}
+		}
+
+		if r.eof {
+			if len(dataLines) > 0 {
+				r.sseEventCount++
+				r.eventlessBytes.Reset()
+				return qwenSSEEvent{
+					Event: eventName,
+					Data:  bytes.Join(dataLines, []byte("\n")),
+				}, nil
+			}
+			return qwenSSEEvent{}, io.EOF
 		}
 	}
+}
+
+func readNextQwenWorkSSEData(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	ev, err := newQwenSSEStreamReader(br, maxBytes).Next()
+	if err != nil {
+		return nil, err
+	}
+	return ev.Data, nil
 }
 
 func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
@@ -864,50 +1189,146 @@ func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	}
 }
 
+func isQwenControlMarker(b []byte) bool {
+	return bytes.Equal(b, []byte("[NOT_EXCEED_QUOTA]")) ||
+		bytes.HasPrefix(b, []byte("[EXCEED_QUOTA]")) ||
+		bytes.HasPrefix(b, []byte("[NOTIFICATIONS]"))
+}
+
+func parseQwenInt(raw json.RawMessage) (int, bool) {
+	s := parseFlexibleString(raw)
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func newQwenStatusBifrostError(statusCode int, msg string) *schemas.BifrostError {
+	clean := redactQwenWorkError(msg)
+	if clean == "" {
+		clean = "upstream QwenWork stream error"
+	}
+	lower := strings.ToLower(clean)
+	if statusCode != http.StatusUnauthorized && (strings.Contains(lower, "login expired") || strings.Contains(lower, "login timeout")) {
+		statusCode = http.StatusUnauthorized
+	}
+	bErr := providerUtils.NewBifrostOperationError(clean, nil)
+	if statusCode >= 400 && statusCode <= 599 {
+		sc := statusCode
+		bErr.StatusCode = &sc
+	}
+	return bErr
+}
+
 func unwrapQwenWorkPayload(raw []byte) ([]byte, bool, error) {
+	out, isDone, apiErr, err := unwrapQwenWorkEvent(raw, "")
+	if err != nil {
+		return nil, false, err
+	}
+	if apiErr != nil && apiErr.Error != nil {
+		return nil, false, errors.New(apiErr.Error.Message)
+	}
+	return out, isDone, nil
+}
+
+func unwrapQwenWorkEvent(raw []byte, eventName string) ([]byte, bool, *schemas.BifrostError, error) {
 	cur := bytes.TrimSpace(raw)
 	if len(cur) == 0 {
-		return nil, false, nil
+		return nil, false, nil, nil
 	}
 	if bytes.Equal(cur, []byte("[DONE]")) {
-		return nil, true, nil
+		return nil, true, nil, nil
 	}
+	if isQwenControlMarker(cur) {
+		return nil, false, nil, nil
+	}
+
+	isErrorEvent := strings.EqualFold(strings.TrimSpace(eventName), "error")
+	isFinishEvent := strings.EqualFold(strings.TrimSpace(eventName), "finish")
 
 	for depth := 0; depth <= maxQwenWorkBodyUnwrapDepth; depth++ {
 		if bytes.Equal(cur, []byte("[DONE]")) {
-			return nil, true, nil
+			return nil, true, nil, nil
 		}
+		if isQwenControlMarker(cur) {
+			return nil, false, nil, nil
+		}
+
 		var obj map[string]json.RawMessage
 		if err := json.Unmarshal(cur, &obj); err != nil {
+			if isErrorEvent {
+				return nil, false, newQwenStatusBifrostError(0, string(cur)), nil
+			}
 			// Non-JSON payload after unwrapping (e.g. unexpected plain text)
-			return cur, false, nil
+			return cur, false, nil, nil
 		}
+
+		if statusRaw, hasStatus := obj["statusCodeValue"]; hasStatus {
+			if bodyRaw, hasBody := obj["body"]; hasBody {
+				if statusVal, ok := parseQwenInt(statusRaw); ok && statusVal != 0 && statusVal != http.StatusOK && !isFinishEvent {
+					bodyText := strings.TrimSpace(string(bodyRaw))
+					if len(bodyText) > 0 && bodyText[0] == '"' {
+						var unquoted string
+						if json.Unmarshal(bodyRaw, &unquoted) == nil {
+							bodyText = strings.TrimSpace(unquoted)
+						}
+					}
+					if bodyText != "" {
+						if bodyErr := parseQwenWorkSSEError([]byte(bodyText)); bodyErr != nil {
+							if bodyErr.StatusCode == nil && statusVal >= 400 && statusVal <= 599 {
+								sc := statusVal
+								bodyErr.StatusCode = &sc
+							}
+							return nil, false, bodyErr, nil
+						}
+					}
+					errMsg := bodyText
+					if errMsg == "" || errMsg == "null" {
+						errMsg = fmt.Sprintf("qwenwork upstream API error (status=%d)", statusVal)
+					} else {
+						errMsg = fmt.Sprintf("qwenwork upstream API error (status=%d): %s", statusVal, errMsg)
+					}
+					return nil, false, newQwenStatusBifrostError(statusVal, errMsg), nil
+				}
+			}
+		}
+
 		bodyRaw, hasBody := obj["body"]
 		if !hasBody {
-			return cur, false, nil
+			if isErrorEvent {
+				if parsed := parseQwenWorkSSEError(cur); parsed != nil {
+					return nil, false, parsed, nil
+				}
+				return nil, false, newQwenStatusBifrostError(0, string(cur)), nil
+			}
+			return cur, false, nil, nil
 		}
 		if depth == maxQwenWorkBodyUnwrapDepth {
-			return nil, false, fmt.Errorf("qwenwork SSE body nesting exceeds %d levels", maxQwenWorkBodyUnwrapDepth)
+			return nil, false, nil, fmt.Errorf("qwenwork SSE body nesting exceeds %d levels", maxQwenWorkBodyUnwrapDepth)
 		}
 		trimmedBody := bytes.TrimSpace(bodyRaw)
 		if len(trimmedBody) == 0 || bytes.Equal(trimmedBody, []byte("null")) {
-			return nil, false, nil
+			return nil, false, nil, nil
 		}
 		if trimmedBody[0] == '"' {
 			var innerStr string
 			if err := json.Unmarshal(trimmedBody, &innerStr); err != nil {
-				return nil, false, fmt.Errorf("invalid nested qwenwork SSE body string: %w", err)
+				return nil, false, nil, fmt.Errorf("invalid nested qwenwork SSE body string: %w", err)
 			}
 			inner := bytes.TrimSpace([]byte(innerStr))
 			if len(inner) == 0 {
-				return nil, false, nil
+				return nil, false, nil, nil
 			}
 			cur = inner
 			continue
 		}
 		cur = trimmedBody
 	}
-	return cur, false, nil
+	return cur, false, nil, nil
 }
 
 func parseQwenWorkSSEError(data []byte) *schemas.BifrostError {
@@ -915,33 +1336,164 @@ func parseQwenWorkSSEError(data []byte) *schemas.BifrostError {
 		var bifrostErr schemas.BifrostError
 		if err := sonic.Unmarshal(data, &bifrostErr); err == nil && bifrostErr.Error != nil && bifrostErr.Error.Message != "" {
 			bifrostErr.Error.Message = redactQwenWorkError(bifrostErr.Error.Message)
+			if bifrostErr.StatusCode == nil {
+				var statusCheck struct {
+					Status     json.RawMessage `json:"status"`
+					StatusCode json.RawMessage `json:"statusCode"`
+				}
+				if json.Unmarshal(data, &statusCheck) == nil {
+					if sc, ok := parseQwenInt(statusCheck.Status); ok && sc >= 400 && sc <= 599 {
+						bifrostErr.StatusCode = &sc
+					} else if sc, ok := parseQwenInt(statusCheck.StatusCode); ok && sc >= 400 && sc <= 599 {
+						bifrostErr.StatusCode = &sc
+					}
+				}
+			}
 			return &bifrostErr
 		}
 		var rawErr struct {
-			Error string `json:"error"`
+			Error      string          `json:"error"`
+			Status     json.RawMessage `json:"status"`
+			StatusCode json.RawMessage `json:"statusCode"`
 		}
 		if json.Unmarshal(data, &rawErr) == nil && rawErr.Error != "" {
-			return providerUtils.NewBifrostOperationError(redactQwenWorkError(rawErr.Error), nil)
+			statusVal := 0
+			if sc, ok := parseQwenInt(rawErr.Status); ok {
+				statusVal = sc
+			} else if sc, ok := parseQwenInt(rawErr.StatusCode); ok {
+				statusVal = sc
+			}
+			return newQwenStatusBifrostError(statusVal, rawErr.Error)
 		}
 	}
 
-	var codeCheck struct {
-		Code    int             `json:"code"`
-		Message string          `json:"message"`
-		Msg     string          `json:"msg"`
-		Choices json.RawMessage `json:"choices"`
+	var check struct {
+		Success         *bool           `json:"success"`
+		Code            json.RawMessage `json:"code"`
+		Status          json.RawMessage `json:"status"`
+		StatusCode      json.RawMessage `json:"statusCode"`
+		StatusCodeSnake json.RawMessage `json:"status_code"`
+		Message         string          `json:"message"`
+		Msg             string          `json:"msg"`
+		ErrorMsg        string          `json:"errorMsg"`
+		ErrorMessage    string          `json:"errorMessage"`
+		ErrorMsgSnake   string          `json:"error_msg"`
+		ErrorMessageSnk string          `json:"error_message"`
+		Choices         json.RawMessage `json:"choices"`
 	}
-	if json.Unmarshal(data, &codeCheck) == nil && codeCheck.Code != 0 && len(codeCheck.Choices) == 0 {
-		msg := codeCheck.Message
-		if msg == "" {
-			msg = codeCheck.Msg
+	if json.Unmarshal(data, &check) == nil && len(check.Choices) == 0 {
+		codeStr := parseFlexibleString(check.Code)
+		upperCode := strings.ToUpper(codeStr)
+		isErrorCode := upperCode != "" && upperCode != "0" && upperCode != "200" && upperCode != "OK" && upperCode != "SUCCESS"
+		isSuccessFalse := check.Success != nil && !*check.Success
+		statusVal := 0
+		for _, rawStatus := range []json.RawMessage{check.Status, check.StatusCode, check.StatusCodeSnake} {
+			if sc, ok := parseQwenInt(rawStatus); ok && sc >= 400 && sc <= 599 {
+				statusVal = sc
+				break
+			}
 		}
-		if msg == "" {
-			msg = fmt.Sprintf("upstream error code %d", codeCheck.Code)
+		if statusVal == 0 {
+			if sc, ok := parseQwenInt(check.Code); ok && sc >= 400 && sc <= 599 {
+				statusVal = sc
+			}
 		}
-		return providerUtils.NewBifrostOperationError(redactQwenWorkError(msg), nil)
+
+		if isErrorCode || isSuccessFalse || statusVal >= 400 {
+			msg := firstNonEmptyString(
+				check.Message,
+				check.Msg,
+				check.ErrorMsg,
+				check.ErrorMessage,
+				check.ErrorMsgSnake,
+				check.ErrorMessageSnk,
+			)
+			if msg == "" {
+				if codeStr != "" {
+					msg = fmt.Sprintf("upstream error code %s", codeStr)
+				} else if statusVal >= 400 {
+					msg = fmt.Sprintf("upstream error status %d", statusVal)
+				} else {
+					msg = "upstream qwenwork error response"
+				}
+			}
+			return newQwenStatusBifrostError(statusVal, msg)
+		}
 	}
 	return nil
+}
+
+func parseQwenWorkEventlessBody(preview []byte) *schemas.BifrostError {
+	trimmed := bytes.TrimSpace(preview)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	o := bytes.IndexByte(trimmed, '{')
+	n := bytes.LastIndexByte(trimmed, '}')
+	if o != -1 && n > o {
+		candidate := trimmed[o : n+1]
+		unwrapped, _, apiErr, unwrapErr := unwrapQwenWorkEvent(candidate, "")
+		if apiErr != nil {
+			return apiErr
+		}
+		if unwrapErr != nil {
+			return newQwenStatusBifrostError(0, unwrapErr.Error())
+		}
+		if len(unwrapped) > 0 {
+			if err := parseQwenWorkSSEError(unwrapped); err != nil {
+				return err
+			}
+		}
+	}
+	return newQwenStatusBifrostError(0, "qwenwork upstream returned non-SSE response: "+string(trimmed))
+}
+
+func promoteQwenNonStreamChoice(choice *schemas.BifrostResponseChoice) {
+	if choice == nil {
+		return
+	}
+	if choice.ChatNonStreamResponseChoice != nil && choice.ChatNonStreamResponseChoice.Message != nil {
+		if choice.ChatStreamResponseChoice == nil || choice.ChatStreamResponseChoice.Delta == nil {
+			msg := choice.ChatNonStreamResponseChoice.Message
+			delta := &schemas.ChatStreamResponseChoiceDelta{}
+			if msg.Role != "" {
+				roleStr := string(msg.Role)
+				delta.Role = &roleStr
+			}
+			if msg.Content != nil {
+				if msg.Content.ContentStr != nil {
+					delta.Content = msg.Content.ContentStr
+				} else if len(msg.Content.ContentBlocks) > 0 {
+					if txt := extractQwenContentBlocksText(msg.Content.ContentBlocks); txt != "" {
+						delta.Content = &txt
+					}
+				}
+			}
+			if msg.ChatAssistantMessage != nil {
+				delta.Refusal = msg.ChatAssistantMessage.Refusal
+				delta.Reasoning = msg.ChatAssistantMessage.Reasoning
+				delta.ReasoningDetails = msg.ChatAssistantMessage.ReasoningDetails
+				delta.ToolCalls = msg.ChatAssistantMessage.ToolCalls
+			}
+			choice.ChatStreamResponseChoice = &schemas.ChatStreamResponseChoice{Delta: delta}
+		}
+		choice.ChatNonStreamResponseChoice = nil
+		return
+	}
+	if choice.ChatStreamResponseChoice != nil {
+		choice.ChatNonStreamResponseChoice = nil
+	}
+}
+
+func truncateQwenRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "..."
 }
 
 func mergeQwenWorkUsage(dst, src *schemas.BifrostLLMUsage) {
