@@ -1207,6 +1207,30 @@ func TestQwenWorkListModelsTolerantFieldParsing(t *testing.T) {
 		require.Len(t, models, 1)
 		require.Equal(t, "qwenwork/flash", models[0].ID)
 	})
+
+	t.Run("null_boolean_flags_do_not_disable_or_short_circuit", func(t *testing.T) {
+		raw := `{
+			"schema_version": 2,
+			"catalog": [
+				{
+					"key": "null-enable-model",
+					"enable": null,
+					"enabled": null,
+					"is_enabled": null,
+					"isEnabled": null,
+					"context_config": [
+						{"is_default": null, "isDefault": true, "token_count": 204800}
+					]
+				}
+			]
+		}`
+		models, err := parseQwenWorkChatModes([]byte(raw))
+		require.NoError(t, err)
+		require.Len(t, models, 1)
+		require.Equal(t, "qwenwork/null-enable-model", models[0].ID)
+		require.NotNil(t, models[0].ContextLength)
+		require.Equal(t, 204800, *models[0].ContextLength)
+	})
 }
 
 func TestQwenWorkListModelsContextDeadlineDoesNotPolluteCache(t *testing.T) {

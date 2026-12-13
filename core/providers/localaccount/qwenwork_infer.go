@@ -181,14 +181,14 @@ func jsonFirstString(m map[string]json.RawMessage, keys ...string) string {
 
 func jsonBoolValue(raw json.RawMessage) (bool, bool) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
+	switch {
+	case bytes.Equal(trimmed, []byte("true")):
+		return true, true
+	case bytes.Equal(trimmed, []byte("false")):
+		return false, true
+	default:
 		return false, false
 	}
-	var b bool
-	if json.Unmarshal(trimmed, &b) != nil {
-		return false, false
-	}
-	return b, true
 }
 
 func parseJSONArray(raw json.RawMessage) ([]json.RawMessage, bool) {
