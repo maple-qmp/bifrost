@@ -484,6 +484,25 @@ export const ProviderIcons = {
 			</svg>
 		);
 	},
+	qwenwork: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+				aria-label="QwenWork"
+			>
+				<title>QwenWork</title>
+				<circle cx="11.5" cy="11.5" r="6.75" stroke="currentColor" strokeWidth="2.2" />
+				<path d="M14.5 14.5L19.5 19.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+				<path d="M11.5 8.2L12.4 10.6L14.8 11.5L12.4 12.4L11.5 14.8L10.6 12.4L8.2 11.5L10.6 10.6Z" fill="currentColor" />
+			</svg>
+		);
+	},
 	"opencode-go": ({ size = "md", className = "" }: IconProps) => {
 		const resolvedSize = resolveSize(size);
 

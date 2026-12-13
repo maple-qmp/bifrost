@@ -2674,14 +2674,79 @@ export const rssFeedFormSchema = z.object({
 
 export type RSSFeedFormSchema = z.infer<typeof rssFeedFormSchema>;
 
+const noControlChars = (value: string) => !(value.includes("\r") || value.includes("\n") || value.includes("\0"));
+
+export const isValidLocalAccountOrigin = (value: string): boolean => {
+	const trimmed = value.trim();
+	if (trimmed === "" || trimmed === "prod" || trimmed === "daily") {
+		return true;
+	}
+	if (!noControlChars(value)) {
+		return false;
+	}
+	try {
+		const parsed = new URL(trimmed);
+		return (
+			parsed.protocol === "https:" &&
+			parsed.hostname !== "" &&
+			parsed.username === "" &&
+			parsed.password === "" &&
+			parsed.search === "" &&
+			parsed.hash === ""
+		);
+	} catch {
+		return false;
+	}
+};
+
+export const MAX_LOCAL_ACCOUNT_WASM_POOL_SIZE = 64;
+
+const optionalWasmPoolSizeSchema = z
+	.number()
+	.int("WASM pool size must be a whole number")
+	.min(0, `WASM pool size must be between 0 and ${MAX_LOCAL_ACCOUNT_WASM_POOL_SIZE}`)
+	.max(MAX_LOCAL_ACCOUNT_WASM_POOL_SIZE, `WASM pool size must be between 0 and ${MAX_LOCAL_ACCOUNT_WASM_POOL_SIZE}`)
+	.optional();
+
+const optionalCooldownSecondsSchema = z
+	.number()
+	.int("Model cooldown must be a whole number of seconds")
+	.min(0, "Model cooldown must be non-negative")
+	.optional();
+
 export const localAccountSettingsSchema = z.object({
-	credential_file: z.string().refine((value) => !/[\r\n\0]/.test(value), "Enter a valid local file path"),
+	credential_file: z.string().refine(noControlChars, "Enter a valid local file path"),
 	prompt_compat: z.boolean(),
 	auto_checkin: z.boolean(),
 	checkin_time: z
 		.string()
 		.regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM 24-hour format (e.g. 09:00)")
 		.or(z.literal("")),
+	wasm_path: z.string().refine(noControlChars, "Enter a valid local WASM file path").optional(),
+	wasm_pool_size: optionalWasmPoolSizeSchema,
+	client_version: z.string().refine(noControlChars, "Client version must not contain control characters").optional(),
+	release_version: z.string().refine(noControlChars, "Release version must not contain control characters").optional(),
+	origin: z.string().refine(isValidLocalAccountOrigin, "Origin must be 'prod', 'daily', or a clean https URL").optional(),
+	model_cooldown_seconds: optionalCooldownSecondsSchema,
+});
+
+export const qwenWorkSettingsSchema = z.object({
+	wasm_path: z.string().refine(noControlChars, "Enter a valid local WASM file path"),
+	origin: z.string().refine(isValidLocalAccountOrigin, "Origin must be 'prod', 'daily', or a clean https URL"),
+	client_version: z.string().refine(noControlChars, "Client version must not contain control characters"),
+	release_version: z.string().refine(noControlChars, "Release version must not contain control characters"),
+	wasm_pool_size: optionalWasmPoolSizeSchema,
+	model_cooldown_seconds: optionalCooldownSecondsSchema,
+});
+
+export const qwenWorkImportTokenSchema = z.object({
+	access_token: z
+		.string()
+		.refine((value) => value.trim().length > 0, "Access token is required")
+		.refine(noControlChars, "Access token must not contain control characters"),
+	refresh_token: z.string().refine(noControlChars, "Refresh token must not contain control characters"),
+	uid: z.string().refine(noControlChars, "UID must not contain control characters"),
+	origin: z.string().refine(isValidLocalAccountOrigin, "Origin must be 'prod', 'daily', or a clean https URL"),
 });
 
 // ---------------------------------------------------------------------------

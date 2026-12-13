@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ModelProvider } from "@/lib/types/config";
+import { isLocalAccountProvider, ModelProvider } from "@/lib/types/config";
 import { RbacOperation, RbacResource, useRbac } from "@enterprise/lib";
 import { SettingsIcon, Trash } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -21,7 +21,7 @@ export default function ModelProviderConfig({ provider, onRequestDelete }: Props
 	const hasUpdateProviderAccess = useRbac(RbacResource.ModelProvider, RbacOperation.Update);
 
 	const showApiKeys = useMemo(() => {
-		if (!provider.custom_provider_config && (provider.name === "chatgpt" || provider.name === "codebuddy")) return false;
+		if (!provider.custom_provider_config && isLocalAccountProvider(provider.name)) return false;
 		if (provider.custom_provider_config) {
 			return !(provider.custom_provider_config?.is_key_less ?? false);
 		}
@@ -63,7 +63,7 @@ export default function ModelProviderConfig({ provider, onRequestDelete }: Props
 	return (
 		<div className="flex w-full flex-col gap-2">
 			<ProviderConfigSheet show={showConfigSheet} onCancel={() => setShowConfigSheet(false)} provider={provider} />
-			{!provider.custom_provider_config && (provider.name === "chatgpt" || provider.name === "codebuddy") && (
+			{!provider.custom_provider_config && isLocalAccountProvider(provider.name) && (
 				<ProviderAccount key={provider.name} provider={provider} canUpdate={hasUpdateProviderAccess} />
 			)}
 			<ModelProviderKeysTableView provider={provider} headerActions={editConfigButton} isKeyless={!showApiKeys} />
