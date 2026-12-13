@@ -2,6 +2,7 @@ package lib
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/configstore"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/framework/encrypt"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
 )
@@ -401,4 +403,44 @@ func TestGetConfigForProvider_UnreadableGlobalProxyFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetConfigForProvider_QwenWorkInjectsDataDirAndCipher(t *testing.T) {
+	dir := t.TempDir()
+	store := withProviders(t, &Config{
+		configPath: filepath.Join(dir, "config.json"),
+	}, map[schemas.ModelProvider]configstore.ProviderConfig{
+		schemas.QwenWork: {
+			LocalAccountConfig: &schemas.LocalAccountConfig{
+				Origin:               "prod",
+				ModelCooldownSeconds: 45,
+			},
+		},
+	}, nil)
+
+	t.Cleanup(func() {
+		encrypt.Init("", &testLogger{})
+	})
+
+	// Without encryption key, CredentialCipher is nil (plaintext fallback mode).
+	encrypt.Init("", &testLogger{})
+	cfgNoKey, err := NewBaseAccount(store).GetConfigForProvider(schemas.QwenWork)
+	require.NoError(t, err)
+	require.NotNil(t, cfgNoKey.LocalAccountConfig)
+	require.Equal(t, dir, cfgNoKey.LocalAccountConfig.DataDir)
+	require.Nil(t, cfgNoKey.LocalAccountConfig.CredentialCipher)
+
+	// With encryption key initialized, CredentialCipher is injected and round-trips via framework/encrypt.
+	encrypt.Init("test-encryption-passphrase-at-least-16-bytes", &testLogger{})
+	cfgEnc, err := NewBaseAccount(store).GetConfigForProvider(schemas.QwenWork)
+	require.NoError(t, err)
+	require.NotNil(t, cfgEnc.LocalAccountConfig)
+	require.NotNil(t, cfgEnc.LocalAccountConfig.CredentialCipher)
+
+	ct, err := cfgEnc.LocalAccountConfig.CredentialCipher.Encrypt(`{"access_token":"secret"}`)
+	require.NoError(t, err)
+	require.NotContains(t, ct, "secret")
+	pt, err := cfgEnc.LocalAccountConfig.CredentialCipher.Decrypt(ct)
+	require.NoError(t, err)
+	require.Equal(t, `{"access_token":"secret"}`, pt)
 }

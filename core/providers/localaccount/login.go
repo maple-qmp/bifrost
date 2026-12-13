@@ -20,6 +20,8 @@ import (
 type loginSession struct {
 	id, state, nonce, verifier, redirect string
 	clientID, expectedIdentity           string
+	origin, challenge, machineID         string
+	expiresAt                            time.Time
 	stateName, err                       string
 	cancel                               context.CancelFunc
 	context                              context.Context
@@ -29,10 +31,14 @@ type loginSession struct {
 type LoginStart struct {
 	SessionID string `json:"session_id"`
 	URL       string `json:"url"`
+	ExpiresIn int    `json:"expires_in,omitempty"`
 }
 
-// StartLogin starts a short-lived loopback callback server for this installation.
+// StartLogin starts a short-lived loopback callback server for ChatGPT or PKCE device auth for QwenWork.
 func (m *Manager) StartLogin() (*LoginStart, error) {
+	if m.kind == schemas.QwenWork {
+		return m.StartQwenWorkLogin("")
+	}
 	if m.kind != schemas.ChatGPT {
 		return nil, errors.New("CodeBuddy uses desktop sign-in")
 	}

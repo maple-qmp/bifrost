@@ -26,6 +26,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/maximhq/bifrost/core/schemas"
+	"golang.org/x/sync/singleflight"
 )
 
 const authOrigin = "https://auth.openai.com"
@@ -45,20 +46,57 @@ var credentialMutation sync.Mutex
 
 // AccountStatus is safe to send to the management UI.
 type AccountStatus struct {
-	Connected  bool           `json:"connected"`
-	Identity   string         `json:"identity,omitempty"`
-	ExpiresAt  int64          `json:"expires_at,omitempty"`
-	LoginState string         `json:"login_state,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	Credits    *CreditQuota   `json:"credits,omitempty"`
-	Checkin    *CheckinStatus `json:"checkin,omitempty"`
+	Connected      bool                                `json:"connected"`
+	Identity       string                              `json:"identity,omitempty"`
+	ExpiresAt      int64                               `json:"expires_at,omitempty"`
+	LoginState     string                              `json:"login_state,omitempty"`
+	Error          string                              `json:"error,omitempty"`
+	Credits        *CreditQuota                        `json:"credits,omitempty"`
+	Checkin        *CheckinStatus                      `json:"checkin,omitempty"`
+	TokenEncrypted *bool                               `json:"token_encrypted,omitempty"`
+	Wasm           *QwenWorkWasmStatus                 `json:"wasm,omitempty"`
+	Fingerprint    *QwenWorkFingerprintStatus          `json:"fingerprint,omitempty"`
+	Wallets        []QwenWorkWalletInfo                `json:"wallets,omitempty"`
+	ModelHealth    map[string]QwenWorkModelProbeResult `json:"model_health,omitempty"`
 }
 
-// CreditQuota summarizes remaining CodeBuddy account credits without exposing tokens.
+// QwenWorkFingerprintStatus summarizes the derived device fingerprint without exposing raw full machine IDs.
+type QwenWorkFingerprintStatus struct {
+	MachineID string `json:"machine_id"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	Platform  string `json:"platform"`
+	Rotated   int    `json:"rotated"`
+}
+
+// QwenWorkWalletInfo summarizes one QwenWork credit wallet without exposing secrets.
+type QwenWorkWalletInfo struct {
+	ID        string `json:"id,omitempty"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name,omitempty"`
+	Balance   int64  `json:"balance"`
+	Frozen    int64  `json:"frozen,omitempty"`
+	ValidFrom int64  `json:"valid_from,omitempty"`
+	ValidTo   int64  `json:"valid_to,omitempty"`
+}
+
+// QwenWorkModelProbeResult records the latest availability probe result for one model tier.
+type QwenWorkModelProbeResult struct {
+	Model      string `json:"model"`
+	Status     string `json:"status"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	LatencyMS  int64  `json:"latency_ms,omitempty"`
+	Message    string `json:"message,omitempty"`
+	CheckedAt  int64  `json:"checked_at"`
+}
+
+// CreditQuota summarizes remaining account credits without exposing tokens.
 type CreditQuota struct {
 	Remain      int64  `json:"remain"`
 	Used        int64  `json:"used"`
 	Total       int64  `json:"total"`
+	Frozen      int64  `json:"frozen,omitempty"`
+	Plan        string `json:"plan,omitempty"`
 	Unlimited   bool   `json:"unlimited,omitempty"`
 	Enterprise  bool   `json:"enterprise,omitempty"`
 	Expiring    int64  `json:"expiring,omitempty"`
@@ -68,7 +106,7 @@ type CreditQuota struct {
 	Error       string `json:"error,omitempty"`
 }
 
-// CheckinStatus summarizes the CodeBuddy daily check-in configuration and latest run.
+// CheckinStatus summarizes daily check-in / claim configuration and latest run.
 type CheckinStatus struct {
 	AutoEnabled bool   `json:"auto_enabled,omitempty"`
 	CheckinTime string `json:"checkin_time,omitempty"`
@@ -77,6 +115,8 @@ type CheckinStatus struct {
 	LastMessage string `json:"last_message,omitempty"`
 	LastRunAt   int64  `json:"last_run_at,omitempty"`
 	NextRunAt   int64  `json:"next_run_at,omitempty"`
+	Unsupported bool   `json:"unsupported,omitempty"`
+	StatusCode  int    `json:"status_code,omitempty"`
 }
 
 type credential struct {
@@ -123,6 +163,17 @@ type Manager struct {
 	checkinState        checkinRecord
 	checkinCancel       context.CancelFunc
 	checkinWG           sync.WaitGroup
+	cipher              schemas.CredentialCipher
+	qwenBaseOverride    string
+	qwenOriginCfg       string
+	qwenSigner          *QwenWorkSigner
+	qwenCooldown        *QwenWorkCooldownTracker
+	qwenRefreshGroup    singleflight.Group
+	qwenCred            *qwenWorkCredential
+	qwenTokenEncrypted  bool
+	qwenWallets         []QwenWorkWalletInfo
+	qwenModelHealth     map[string]QwenWorkModelProbeResult
+	qwenCheckin         *CheckinStatus
 }
 
 func newManager(kind schemas.ModelProvider, cfg schemas.LocalAccountConfig, hc *http.Client) (*Manager, error) {
@@ -145,7 +196,17 @@ func newManager(kind schemas.ModelProvider, cfg schemas.LocalAccountConfig, hc *
 	if kind == schemas.ChatGPT && path == "" {
 		path = filepath.Join(root, "chatgpt.json")
 	}
-	m := &Manager{kind: kind, path: path, root: root, http: hc}
+	if kind == schemas.QwenWork && path == "" {
+		path = filepath.Join(root, "qwenwork.json")
+	}
+	m := &Manager{
+		kind:          kind,
+		path:          path,
+		root:          root,
+		http:          hc,
+		cipher:        cfg.CredentialCipher,
+		qwenOriginCfg: cfg.Origin,
+	}
 	if kind == schemas.CodeBuddy {
 		m.autoCheckin = cfg.AutoCheckin != nil && *cfg.AutoCheckin
 		h, min, norm, err := schemas.ParseLocalAccountCheckinTime(cfg.CheckinTime)
@@ -154,6 +215,11 @@ func newManager(kind schemas.ModelProvider, cfg schemas.LocalAccountConfig, hc *
 		}
 		m.checkinHour, m.checkinMinute, m.checkinTime = h, min, norm
 		m.loadCheckinRecord()
+	}
+	if kind == schemas.QwenWork {
+		cooldown := time.Duration(cfg.ModelCooldownSeconds) * time.Second
+		m.qwenCooldown = NewQwenWorkCooldownTracker(cooldown)
+		m.qwenModelHealth = make(map[string]QwenWorkModelProbeResult)
 	}
 	_, err := os.Stat(filepath.Join(root, string(kind)+".disconnected"))
 	m.disabled = err == nil
@@ -228,9 +294,19 @@ func (m *Manager) authorize(ctx context.Context) (*session, error) {
 	}
 	var s *session
 	var err error
-	if m.kind == schemas.ChatGPT {
+	switch m.kind {
+	case schemas.ChatGPT:
 		s, err = m.chatGPT(ctx)
-	} else {
+	case schemas.QwenWork:
+		m.mu.Unlock()
+		snap, qErr := m.qwenWorkSession(ctx, false)
+		m.mu.Lock()
+		if qErr != nil {
+			err = qErr
+		} else {
+			s = snap.toSession()
+		}
+	default:
 		s, err = m.codeBuddy(ctx)
 	}
 	if err != nil {
@@ -619,6 +695,9 @@ func (m *Manager) codeBuddy(ctx context.Context) (*session, error) {
 func (m *Manager) Status() AccountStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.kind == schemas.QwenWork {
+		return m.qwenWorkStatusLocked()
+	}
 	status := m.status
 	if m.disabled {
 		// A disconnected account can still have an active reauthorization session.
@@ -658,6 +737,7 @@ func (m *Manager) Detect(ctx context.Context) error {
 	m.mu.Lock()
 	m.disabled = false
 	m.current = nil
+	m.qwenCred = nil
 	m.mu.Unlock()
 	if _, err := m.authorize(ctx); err != nil {
 		return err
@@ -672,7 +752,7 @@ func (m *Manager) Detect(ctx context.Context) error {
 	return err
 }
 
-// Disconnect removes only Bifrost-owned ChatGPT credentials, never desktop credentials.
+// Disconnect removes only Bifrost-owned ChatGPT/QwenWork credentials, never desktop credentials.
 func (m *Manager) Disconnect() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -681,18 +761,26 @@ func (m *Manager) Disconnect() error {
 	if err := atomicJSON(filepath.Join(m.root, string(m.kind)+".disconnected"), true); err != nil {
 		return err
 	}
+	if m.kind == schemas.QwenWork && m.qwenCooldown != nil && m.current != nil {
+		m.qwenCooldown.ClearAccount(m.current.identity)
+	}
 	m.disabled = true
 	m.modelsDirty = false
 	m.current = nil
+	m.qwenCred = nil
+	m.qwenWallets = nil
+	m.qwenCheckin = nil
 	m.credits = nil
 	m.status = AccountStatus{}
 	if m.login != nil {
 		m.login.cancel()
 		m.login = nil
 	}
-	if m.kind == schemas.ChatGPT {
-		if err := os.Remove(m.path); err != nil && !os.IsNotExist(err) {
-			return err
+	if m.kind == schemas.ChatGPT || m.kind == schemas.QwenWork {
+		if m.path != "" {
+			if err := os.Remove(m.path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
 		}
 	}
 	return nil

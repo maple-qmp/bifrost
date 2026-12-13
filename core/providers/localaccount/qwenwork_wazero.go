@@ -62,6 +62,7 @@ type QwenWorkWasmMeta struct {
 	ModTime        time.Time
 	ClientVersion  string
 	ReleaseVersion string
+	VersionSource  string
 }
 
 // QwenWorkWasmStatus summarizes the current WASM runtime status for diagnostics and UI.
@@ -71,6 +72,7 @@ type QwenWorkWasmStatus struct {
 	SHA256              string            `json:"sha256,omitempty"`
 	ClientVersion       string            `json:"client_version,omitempty"`
 	ReleaseVersion      string            `json:"release_version,omitempty"`
+	VersionSource       string            `json:"version_source,omitempty"`
 	PoolSize            int               `json:"pool_size,omitempty"`
 	CompileMS           int64             `json:"compile_ms,omitempty"`
 	Error               string            `json:"error,omitempty"`
@@ -249,6 +251,14 @@ func formatWasmSig(params, results []api.ValueType) string {
 		return strings.Join(parts, ",")
 	}
 	return fmt.Sprintf("(%s)->(%s)", fmtTypes(params), fmtTypes(results))
+}
+
+type qwenWorkWasmBusinessError struct {
+	msg string
+}
+
+func (e *qwenWorkWasmBusinessError) Error() string {
+	return "wasm error: " + e.msg
 }
 
 type qwenWasmUndefinedSentinel struct{}
@@ -973,7 +983,7 @@ func (w *qwenWorkWasmInstance) callStringRet(ctx context.Context, fn api.Functio
 	}
 	if r3 != 0 {
 		errObj := w.heap.take(uint32(r2))
-		return "", fmt.Errorf("wasm error: %v", errObj)
+		return "", &qwenWorkWasmBusinessError{msg: fmt.Sprint(errObj)}
 	}
 	return w.readStringAndFree(ctx, uint32(r0), uint32(r1))
 }
@@ -1055,7 +1065,7 @@ func (w *qwenWorkWasmInstance) readPtrResult(stack uint32) (uint32, error) {
 	}
 	if isErr != 0 {
 		errObj := w.heap.take(uint32(errIdx))
-		return 0, fmt.Errorf("wasm error: %v", errObj)
+		return 0, &qwenWorkWasmBusinessError{msg: fmt.Sprint(errObj)}
 	}
 	return uint32(ptr), nil
 }
@@ -1166,6 +1176,13 @@ func (p *qwenWorkInstancePool) PrepareInfer(ctx context.Context, in QwenWorkSign
 
 	res, callErr := p.invokeWithRecover(ctx, inst, in)
 	if callErr != nil {
+		// Structured wasm-bindgen Result::Err leaves linear memory and externref heap clean,
+		// so reuse the instance instead of paying a full instance teardown and rebuild.
+		var bizErr *qwenWorkWasmBusinessError
+		if errors.As(callErr, &bizErr) {
+			p.slots <- inst
+			return nil, callErr
+		}
 		p.discardInstance(inst)
 		rebuildCtx, cancel := context.WithTimeout(context.Background(), defaultQwenWorkRebuildTimeout)
 		fresh, rebuildErr := p.createTrackedInstance(rebuildCtx)
@@ -1327,15 +1344,7 @@ type QwenWorkSigner struct {
 
 // NewQwenWorkSigner discovers, validates, dry-runs, and pools the QwenWork WASM signer.
 func NewQwenWorkSigner(ctx context.Context, cfg QwenWorkSignerConfig) (*QwenWorkSigner, error) {
-	if cfg.GatewayHost == "" {
-		cfg.GatewayHost = defaultQwenWorkGatewayHost
-	}
-	cfg.PoolSize = normalizeQwenWorkPoolSize(cfg.PoolSize)
-
-	s := &QwenWorkSigner{
-		cfg: cfg,
-		now: time.Now,
-	}
+	s := newQwenWorkSignerBase(cfg)
 	rt, pool, meta, status, err := s.loadRuntime(ctx)
 	s.status = status
 	if err != nil {
@@ -1346,6 +1355,54 @@ func NewQwenWorkSigner(ctx context.Context, cfg QwenWorkSignerConfig) (*QwenWork
 	s.meta = meta
 	s.lastStatAt = s.now()
 	return s, nil
+}
+
+// newQwenWorkSignerBestEffort always returns a signer handle so management routes remain
+// available when WASM is missing or ABI-mismatched, while inference fails closed.
+func newQwenWorkSignerBestEffort(ctx context.Context, cfg QwenWorkSignerConfig) *QwenWorkSigner {
+	s := newQwenWorkSignerBase(cfg)
+	rt, pool, meta, status, err := s.loadRuntime(ctx)
+	s.status = status
+	s.lastStatAt = s.now()
+	if err == nil {
+		s.rt = rt
+		s.pool = pool
+		s.meta = meta
+	}
+	return s
+}
+
+func newQwenWorkSignerBase(cfg QwenWorkSignerConfig) *QwenWorkSigner {
+	if cfg.GatewayHost == "" {
+		cfg.GatewayHost = defaultQwenWorkGatewayHost
+	}
+	cfg.PoolSize = normalizeQwenWorkPoolSize(cfg.PoolSize)
+	return &QwenWorkSigner{
+		cfg: cfg,
+		now: time.Now,
+	}
+}
+
+// CheckQwenWorkWasm performs a one-shot discovery, ABI preflight, and dry-run check without
+// mutating any active signer pool.
+func CheckQwenWorkWasm(ctx context.Context, cfg QwenWorkSignerConfig) QwenWorkWasmStatus {
+	if cfg.GatewayHost == "" {
+		cfg.GatewayHost = defaultQwenWorkGatewayHost
+	}
+	cfg.PoolSize = 1
+	s := &QwenWorkSigner{cfg: cfg, now: time.Now}
+	rt, pool, _, status, err := s.loadRuntime(ctx)
+	if pool != nil {
+		_ = pool.Close(ctx)
+	}
+	if rt != nil {
+		_ = rt.Close(ctx)
+	}
+	if err != nil && status.Status == "" {
+		status.Status = QwenWorkWasmError
+		status.Error = err.Error()
+	}
+	return status
 }
 
 func (s *QwenWorkSigner) loadRuntime(ctx context.Context) (*qwenWorkWasmRuntime, *qwenWorkInstancePool, QwenWorkWasmMeta, QwenWorkWasmStatus, error) {
@@ -1370,6 +1427,7 @@ func (s *QwenWorkSigner) loadRuntime(ctx context.Context) (*qwenWorkWasmRuntime,
 			SHA256:         meta.SHA256,
 			ClientVersion:  meta.ClientVersion,
 			ReleaseVersion: meta.ReleaseVersion,
+			VersionSource:  meta.VersionSource,
 			Error:          err.Error(),
 		}, err
 	}
@@ -1382,6 +1440,7 @@ func (s *QwenWorkSigner) loadRuntime(ctx context.Context) (*qwenWorkWasmRuntime,
 			SHA256:         meta.SHA256,
 			ClientVersion:  meta.ClientVersion,
 			ReleaseVersion: meta.ReleaseVersion,
+			VersionSource:  meta.VersionSource,
 			Error:          err.Error(),
 		}
 		var abiErr *QwenWorkABIError
@@ -1404,6 +1463,7 @@ func (s *QwenWorkSigner) loadRuntime(ctx context.Context) (*qwenWorkWasmRuntime,
 			SHA256:         meta.SHA256,
 			ClientVersion:  meta.ClientVersion,
 			ReleaseVersion: meta.ReleaseVersion,
+			VersionSource:  meta.VersionSource,
 			Error:          err.Error(),
 		}, err
 	}
@@ -1437,6 +1497,7 @@ func (s *QwenWorkSigner) loadRuntime(ctx context.Context) (*qwenWorkWasmRuntime,
 				SHA256:         meta.SHA256,
 				ClientVersion:  meta.ClientVersion,
 				ReleaseVersion: meta.ReleaseVersion,
+				VersionSource:  meta.VersionSource,
 				Error:          dryErr.Error(),
 			}, dryErr
 		}
@@ -1448,6 +1509,7 @@ func (s *QwenWorkSigner) loadRuntime(ctx context.Context) (*qwenWorkWasmRuntime,
 		SHA256:         meta.SHA256,
 		ClientVersion:  meta.ClientVersion,
 		ReleaseVersion: meta.ReleaseVersion,
+		VersionSource:  meta.VersionSource,
 		PoolSize:       pool.size,
 		CompileMS:      rt.compileTime.Milliseconds(),
 	}
@@ -1489,6 +1551,29 @@ func (s *QwenWorkSigner) Status() QwenWorkWasmStatus {
 	return st
 }
 
+// Versions returns the active client and release versions, falling back to configured or default values.
+func (s *QwenWorkSigner) Versions() (string, string) {
+	s.mu.RLock()
+	clientVer := s.meta.ClientVersion
+	releaseVer := s.meta.ReleaseVersion
+	cfgClient := s.cfg.ClientVersion
+	cfgRelease := s.cfg.ReleaseVersion
+	s.mu.RUnlock()
+	if clientVer == "" {
+		clientVer = strings.TrimSpace(cfgClient)
+	}
+	if clientVer == "" {
+		clientVer = defaultQwenWorkClientVersion
+	}
+	if releaseVer == "" {
+		releaseVer = strings.TrimSpace(cfgRelease)
+	}
+	if releaseVer == "" {
+		releaseVer = defaultQwenWorkReleaseVersion
+	}
+	return clientVer, releaseVer
+}
+
 // MaybeReload checks (throttled to 5s) whether the underlying WASM file changed on disk,
 // hot-swapping the pool on success or preserving the existing healthy pool on error.
 func (s *QwenWorkSigner) MaybeReload(ctx context.Context) {
@@ -1500,26 +1585,31 @@ func (s *QwenWorkSigner) MaybeReload(ctx context.Context) {
 	}
 	s.lastStatAt = now
 	curMeta := s.meta
+	hasPool := s.pool != nil
 	s.mu.Unlock()
 
-	if curMeta.Path == "" {
-		return
-	}
-	info, err := os.Stat(curMeta.Path)
-	if err != nil {
-		return
-	}
-	if info.Size() == curMeta.ByteSize && info.ModTime().Equal(curMeta.ModTime) {
-		return
+	if hasPool && curMeta.Path != "" {
+		info, err := os.Stat(curMeta.Path)
+		if err != nil {
+			return
+		}
+		if info.Size() == curMeta.ByteSize && info.ModTime().Equal(curMeta.ModTime) {
+			return
+		}
 	}
 
+	_ = s.Reload(ctx)
+}
+
+// Reload forces discovery, compilation, ABI validation, and dry-run for the WASM signer.
+func (s *QwenWorkSigner) Reload(ctx context.Context) QwenWorkWasmStatus {
 	newRT, newPool, newMeta, newStatus, err := s.loadRuntime(ctx)
 	s.mu.Lock()
 	if err != nil {
 		// Preserve existing working runtime/pool while surfacing the new ABI/load status.
 		s.status = newStatus
 		s.mu.Unlock()
-		return
+		return newStatus
 	}
 	oldPool := s.pool
 	oldRT := s.rt
@@ -1527,6 +1617,7 @@ func (s *QwenWorkSigner) MaybeReload(ctx context.Context) {
 	s.pool = newPool
 	s.meta = newMeta
 	s.status = newStatus
+	s.lastStatAt = s.now()
 	s.mu.Unlock()
 
 	if oldPool != nil {
@@ -1535,6 +1626,7 @@ func (s *QwenWorkSigner) MaybeReload(ctx context.Context) {
 	if oldRT != nil {
 		_ = oldRT.Close(ctx)
 	}
+	return newStatus
 }
 
 // Close deterministically closes the instance pool and compiled WASM runtime.
@@ -1601,7 +1693,7 @@ func DiscoverQwenWorkWasm(customPath, versionOverride, releaseOverride string) (
 	}
 
 	sum := sha256.Sum256(raw)
-	clientVer, releaseVer := resolveQwenWorkVersions(chosen, versionOverride, releaseOverride)
+	clientVer, releaseVer, verSource := resolveQwenWorkVersions(chosen, versionOverride, releaseOverride)
 	return &QwenWorkWasmMeta{
 		Path:           chosen,
 		SHA256:         hex.EncodeToString(sum[:]),
@@ -1609,6 +1701,7 @@ func DiscoverQwenWorkWasm(customPath, versionOverride, releaseOverride string) (
 		ModTime:        info.ModTime(),
 		ClientVersion:  clientVer,
 		ReleaseVersion: releaseVer,
+		VersionSource:  verSource,
 	}, nil
 }
 
@@ -1678,27 +1771,39 @@ func qwenWorkWasmCandidates(customPath string) []string {
 	return candidates
 }
 
-func resolveQwenWorkVersions(wasmPath, versionOverride, releaseOverride string) (string, string) {
+func resolveQwenWorkVersions(wasmPath, versionOverride, releaseOverride string) (string, string, string) {
 	clientVer := strings.TrimSpace(versionOverride)
 	releaseVer := strings.TrimSpace(releaseOverride)
 	if clientVer != "" && releaseVer != "" {
-		return clientVer, releaseVer
+		return clientVer, releaseVer, "config"
 	}
 
 	asarClient, asarRelease := readQwenWorkVersionsFromASAR(filepath.Join(filepath.Dir(wasmPath), "..", "app.asar"))
-	if clientVer == "" {
+	fromASAR := false
+	if clientVer == "" && asarClient != "" {
 		clientVer = asarClient
+		fromASAR = true
 	}
-	if releaseVer == "" {
+	if releaseVer == "" && asarRelease != "" {
 		releaseVer = asarRelease
+		fromASAR = true
 	}
+	usedFallback := false
 	if clientVer == "" {
 		clientVer = defaultQwenWorkClientVersion
+		usedFallback = true
 	}
 	if releaseVer == "" {
 		releaseVer = defaultQwenWorkReleaseVersion
+		usedFallback = true
 	}
-	return clientVer, releaseVer
+	if usedFallback {
+		return clientVer, releaseVer, "fallback"
+	}
+	if fromASAR {
+		return clientVer, releaseVer, "asar"
+	}
+	return clientVer, releaseVer, "config"
 }
 
 func readQwenWorkVersionsFromASAR(asarPath string) (string, string) {

@@ -317,10 +317,15 @@ func (h *ProviderHandler) RegisterRoutes(r *router.Router, middlewares ...schema
 	r.GET("/api/providers/{provider}/account", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/connect", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/login", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/login/poll", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/callback", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/import", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/detect", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/credits", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.POST("/api/providers/{provider}/account/checkin", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/models/probe", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/fingerprint/rotate", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/wasm/check", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	r.DELETE("/api/providers/{provider}/account", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	// Provider CRUD operations
 	r.GET("/api/providers", lib.ChainMiddlewares(h.listProviders, middlewares...))
@@ -467,7 +472,7 @@ func (h *ProviderHandler) addProvider(ctx *fasthttp.RequestCtx) {
 		return
 	}
 	// Account providers can only be configured from the local management UI.
-	if (payload.Provider == schemas.ChatGPT || payload.Provider == schemas.CodeBuddy) && !localAccountRequest(ctx) {
+	if schemas.IsLocalAccountProvider(payload.Provider) && !localAccountRequest(ctx) {
 		SendError(ctx, 403, "Local account providers must be configured on this computer")
 		return
 	}

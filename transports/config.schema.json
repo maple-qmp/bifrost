@@ -964,6 +964,7 @@
       "properties": {
         "chatgpt": { "$ref": "#/$defs/provider_with_local_account" },
         "codebuddy": { "$ref": "#/$defs/provider_with_local_account" },
+        "qwenwork": { "$ref": "#/$defs/provider_with_local_account" },
         "openai": {
           "$ref": "#/$defs/provider"
         },
@@ -6025,10 +6026,23 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "credential_file": { "type": "string", "description": "Local account credential file; defaults to Bifrost's accounts directory for ChatGPT and desktop discovery for CodeBuddy." },
+        "credential_file": { "type": "string", "description": "Local account credential file; defaults to Bifrost's accounts directory for ChatGPT/QwenWork and desktop discovery for CodeBuddy." },
         "prompt_compat": { "type": "boolean", "default": true, "description": "Apply CodeBuddy system prompt compatibility rules." },
         "auto_checkin": { "type": "boolean", "default": false, "description": "Enable daily automatic check-in for CodeBuddy." },
-        "checkin_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "default": "09:00", "description": "Local daily check-in time in HH:MM 24-hour format for CodeBuddy." }
+        "checkin_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "default": "09:00", "description": "Local daily check-in time in HH:MM 24-hour format for CodeBuddy." },
+        "wasm_path": { "type": "string", "description": "Path to QwenWork qoder_auth_wasm_bg.wasm file; defaults to local desktop app discovery." },
+        "wasm_pool_size": { "type": "integer", "minimum": 0, "maximum": 64, "description": "Bounded wazero WASM instance pool size for QwenWork (0 uses default min(GOMAXPROCS, 8))." },
+        "client_version": { "type": "string", "description": "Override QwenWork desktop client version header." },
+        "release_version": { "type": "string", "description": "Override QwenWork release version header." },
+        "origin": {
+          "type": "string",
+          "description": "QwenWork upstream origin: 'prod', 'daily', or a clean https:// URL.",
+          "oneOf": [
+            { "enum": ["", "prod", "daily"] },
+            { "type": "string", "pattern": "^https://[^\\s/@?#]+(:[0-9]+)?(/.*)?$" }
+          ]
+        },
+        "model_cooldown_seconds": { "type": "integer", "minimum": 0, "description": "Per-(account, model) 429 cooldown duration in seconds for QwenWork (0 uses default 60s)." }
       }
     },
     "object_storage_tag_logs": {

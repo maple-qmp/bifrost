@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,15 +61,40 @@ func NewProvider(kind schemas.ModelProvider, cfg *schemas.ProviderConfig, logger
 	n := cfg.NetworkConfig
 	customBaseURL := strings.TrimSpace(n.BaseURL) != ""
 	if n.BaseURL == "" {
-		if kind == schemas.ChatGPT {
+		switch kind {
+		case schemas.ChatGPT:
 			n.BaseURL = resource
-		} else {
+		case schemas.QwenWork:
+			n.BaseURL = resolveQwenWorkOrigin(ac.Origin)
+		default:
 			n.BaseURL = buddyBase
 		}
 	}
 	n.BaseURL = strings.TrimRight(n.BaseURL, "/")
 	if customBaseURL && kind == schemas.CodeBuddy {
 		manager.billingBaseOverride = strings.TrimSuffix(n.BaseURL, "/v2")
+	}
+	if kind == schemas.QwenWork {
+		if customBaseURL {
+			manager.qwenBaseOverride = n.BaseURL
+		}
+		if n.DefaultRequestTimeoutInSeconds <= 0 {
+			n.DefaultRequestTimeoutInSeconds = qwenWorkDefaultFirstByteTimeoutS
+		}
+		if n.StreamIdleTimeoutInSeconds <= 0 {
+			n.StreamIdleTimeoutInSeconds = qwenWorkDefaultStreamIdleTimeout
+		}
+		gatewayHost := defaultQwenWorkGatewayHost
+		if u, uErr := url.Parse(n.BaseURL); uErr == nil && u.Scheme == "https" && u.Host != "" {
+			gatewayHost = u.Host
+		}
+		manager.qwenSigner = newQwenWorkSignerBestEffort(context.Background(), QwenWorkSignerConfig{
+			WasmPath:       ac.WasmPath,
+			ClientVersion:  ac.ClientVersion,
+			ReleaseVersion: ac.ReleaseVersion,
+			PoolSize:       ac.WasmPoolSize,
+			GatewayHost:    gatewayHost,
+		})
 	}
 	c := &fasthttp.Client{ReadTimeout: time.Duration(n.DefaultRequestTimeoutInSeconds) * time.Second, WriteTimeout: time.Duration(n.DefaultRequestTimeoutInSeconds) * time.Second, MaxConnsPerHost: n.MaxConnsPerHost, MaxIdleConnDuration: time.Duration(n.KeepAliveTimeoutInSeconds) * time.Second, MaxResponseBodySize: maxAuthBytes}
 	c = providerUtils.ConfigureProxy(c, cfg.ProxyConfig, logger)
@@ -173,6 +199,9 @@ func (p *Provider) fetchModelsResponse(ctx *schemas.BifrostContext, endpoint str
 }
 
 func (p *Provider) ListModels(ctx *schemas.BifrostContext, _ []schemas.Key, request *schemas.BifrostListModelsRequest) (*schemas.BifrostListModelsResponse, *schemas.BifrostError) {
+	if p.kind == schemas.QwenWork {
+		return p.qwenListModels(ctx)
+	}
 	s, err := p.account.authorize(ctx)
 	if err != nil {
 		return nil, providerUtils.NewConfigurationError(err.Error())
@@ -439,6 +468,9 @@ func (p *Provider) ChatCompletionStream(ctx *schemas.BifrostContext, hook schema
 	if p.kind == schemas.CodeBuddy {
 		return p.chatStream(ctx, hook, final, r)
 	}
+	if p.kind == schemas.QwenWork {
+		return p.qwenChatStream(ctx, hook, final, r)
+	}
 	if r.Params != nil && len(r.Params.Tools) > 0 {
 		hook, final = p.chatToolIndexHooks(hook, final)
 	}
@@ -523,6 +555,9 @@ func (p *Provider) ResponsesStream(ctx *schemas.BifrostContext, hook schemas.Pos
 		return p.responseStream(ctx, hook, final, r)
 	}
 	ctx.SetValue(schemas.BifrostContextKeyIsResponsesToChatCompletionFallback, true)
+	if p.kind == schemas.QwenWork {
+		return p.qwenChatStream(ctx, hook, final, r.ToChatRequest())
+	}
 	return p.chatStream(ctx, hook, final, r.ToChatRequest())
 }
 
@@ -536,7 +571,13 @@ func (p *Provider) ChatCompletion(ctx *schemas.BifrostContext, _ schemas.Key, r 
 	}
 	child, cancel := schemas.NewBifrostContextWithCancel(ctx)
 	defer cancel()
-	ch, e := p.chatStream(child, identityHook, nil, r)
+	var ch chan *schemas.BifrostStreamChunk
+	var e *schemas.BifrostError
+	if p.kind == schemas.QwenWork {
+		ch, e = p.qwenChatStream(child, identityHook, nil, r)
+	} else {
+		ch, e = p.chatStream(child, identityHook, nil, r)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -569,7 +610,7 @@ func collectorID(ctx *schemas.BifrostContext) string {
 }
 
 func (p *Provider) Responses(ctx *schemas.BifrostContext, _ schemas.Key, r *schemas.BifrostResponsesRequest) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
-	if p.kind == schemas.CodeBuddy {
+	if p.kind == schemas.CodeBuddy || p.kind == schemas.QwenWork {
 		out, e := p.ChatCompletion(ctx, schemas.Key{}, r.ToChatRequest())
 		if e != nil {
 			return nil, e
