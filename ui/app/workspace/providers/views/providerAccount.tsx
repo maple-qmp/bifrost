@@ -17,6 +17,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
+import QwenWorkAccount from "./qwenworkAccount";
 import { buildProviderUpdatePayload } from "./utils";
 
 type Settings = z.infer<typeof localAccountSettingsSchema>;
@@ -35,6 +36,13 @@ function formatCheckinLabel(status?: string) {
 }
 
 export default function ProviderAccount({ provider, canUpdate }: { provider: ModelProvider; canUpdate: boolean }) {
+	if (provider.name === "qwenwork") {
+		return <QwenWorkAccount provider={provider} canUpdate={canUpdate} />;
+	}
+	return <StandardProviderAccount provider={provider} canUpdate={canUpdate} />;
+}
+
+function StandardProviderAccount({ provider, canUpdate }: { provider: ModelProvider; canUpdate: boolean }) {
 	const {
 		data,
 		error: statusError,

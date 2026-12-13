@@ -271,23 +271,27 @@ const DEFAULT_MODEL_PARAMETERS: ModelDatasheetResponse = {
 export const providersApi = baseApi.injectEndpoints({
 	endpoints: (builder) => ({
 		getProviderAccount: builder.query<AccountStatus, string>({
-			query: (provider) => `/providers/${provider}/account`,
+			query: (provider) => `/providers/${encodeURIComponent(provider)}/account`,
 		}),
-		providerAccountAction: builder.mutation<
-			AccountStatus & { session_id?: string; url?: string },
-			{
-				provider: string;
-				action: "login" | "connect" | "detect" | "callback" | "disconnect" | "credits" | "checkin";
-				session_id?: string;
-				url?: string;
-			}
-		>({
-			query: ({ provider, action, ...body }) => ({
-				url: `/providers/${provider}/account${action === "disconnect" ? "" : `/${action}`}`,
-				method: action === "disconnect" ? "DELETE" : "POST",
-				body,
-			}),
-			invalidatesTags: (result, error, arg) => (arg.action === "credits" || arg.action === "checkin" ? [] : ["Providers", "Models"]),
+		providerAccountAction: builder.mutation<ProviderAccountActionResponse, ProviderAccountActionRequest>({
+			query: ({ provider, action, ...rawBody }) => {
+				const body = Object.fromEntries(Object.entries(rawBody).filter(([, value]) => value !== undefined));
+				const hasBody = Object.keys(body).length > 0;
+				return {
+					url: `/providers/${encodeURIComponent(provider)}/account${action === "disconnect" ? "" : `/${action}`}`,
+					method: action === "disconnect" ? "DELETE" : "POST",
+					...(action !== "disconnect" && hasBody ? { body } : {}),
+				};
+			},
+			invalidatesTags: (result, _error, arg) => {
+				if (arg.action === "credits" || arg.action === "checkin" || arg.action === "fingerprint/rotate" || arg.action === "wasm/check") {
+					return [];
+				}
+				if (arg.action === "login/poll") {
+					return result?.status === "completed" ? ["Providers", "Models"] : [];
+				}
+				return ["Providers", "Models"];
+			},
 		}),
 
 		// Get all providers
@@ -741,6 +745,8 @@ export interface CodeBuddyCredits {
 	remain: number;
 	used: number;
 	total: number;
+	frozen?: number;
+	plan?: string;
 	unlimited?: boolean;
 	enterprise?: boolean;
 	expiring?: number;
@@ -754,11 +760,115 @@ export interface CodeBuddyCheckinStatus {
 	auto_enabled?: boolean;
 	checkin_time?: string;
 	last_date?: string;
-	last_status?: "checked_in" | "already_checked_in" | "failed" | string;
+	last_status?: "checked_in" | "already_checked_in" | "failed" | "unsupported" | string;
 	last_message?: string;
 	last_run_at?: number;
 	next_run_at?: number;
+	unsupported?: boolean;
+	status_code?: number;
 }
+
+export type QwenWorkWasmState = "ready" | "missing" | "abi_mismatch" | "error" | string;
+export type QwenWorkVersionSource = "config" | "asar" | "fallback" | string;
+
+export interface QwenWorkWasmStatus {
+	status: QwenWorkWasmState;
+	path?: string;
+	sha256?: string;
+	client_version?: string;
+	release_version?: string;
+	version_source?: QwenWorkVersionSource;
+	pool_size?: number;
+	compile_ms?: number;
+	error?: string;
+	missing_imports?: string[];
+	unexpected_imports?: string[];
+	missing_exports?: string[];
+	signature_mismatches?: string[];
+}
+
+export interface QwenWorkFingerprintStatus {
+	machine_id: string;
+	os: string;
+	arch: string;
+	platform: string;
+	rotated: number;
+}
+
+export interface QwenWorkWalletInfo {
+	id?: string;
+	kind: string;
+	name?: string;
+	balance: number;
+	frozen?: number;
+	valid_from?: number;
+	valid_to?: number;
+}
+
+export type QwenWorkModelProbeStatus =
+	| "available"
+	| "plan_restricted"
+	| "auth_expired"
+	| "rate_limited"
+	| "wasm_unavailable"
+	| "transport_error"
+	| string;
+
+export interface QwenWorkModelProbeResult {
+	model: string;
+	status: QwenWorkModelProbeStatus;
+	http_status?: number;
+	latency_ms?: number;
+	message?: string;
+	checked_at: number;
+}
+
+export interface QwenWorkLoginPollResult {
+	status: "pending" | "completed" | string;
+	account: AccountStatus;
+}
+
+export interface QwenWorkModelProbeResponse {
+	results: QwenWorkModelProbeResult[];
+	account: AccountStatus;
+}
+
+export type ProviderAccountActionName =
+	| "login"
+	| "login/poll"
+	| "import"
+	| "connect"
+	| "detect"
+	| "callback"
+	| "disconnect"
+	| "credits"
+	| "checkin"
+	| "models/probe"
+	| "fingerprint/rotate"
+	| "wasm/check";
+
+export interface ProviderAccountActionRequest {
+	provider: string;
+	action: ProviderAccountActionName;
+	session_id?: string;
+	url?: string;
+	origin?: string;
+	access_token?: string;
+	refresh_token?: string;
+	uid?: string;
+	models?: string[];
+	wasm_path?: string;
+}
+
+export type ProviderAccountActionResponse = AccountStatus &
+	Partial<QwenWorkWasmStatus> & {
+		session_id?: string;
+		url?: string;
+		expires_in?: number;
+		status?: string;
+		account?: AccountStatus;
+		results?: QwenWorkModelProbeResult[];
+	};
 
 export interface AccountStatus {
 	connected: boolean;
@@ -768,4 +878,9 @@ export interface AccountStatus {
 	error?: string;
 	credits?: CodeBuddyCredits;
 	checkin?: CodeBuddyCheckinStatus;
+	token_encrypted?: boolean;
+	wasm?: QwenWorkWasmStatus;
+	fingerprint?: QwenWorkFingerprintStatus;
+	wallets?: QwenWorkWalletInfo[];
+	model_health?: Record<string, QwenWorkModelProbeResult>;
 }

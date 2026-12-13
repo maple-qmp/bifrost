@@ -59,3 +59,28 @@ describe("ProviderIcons.codebuddy", () => {
 		}
 	});
 });
+
+describe("ProviderIcons.qwenwork", () => {
+	it("resolves qwenwork to its own icon key", () => {
+		expect(resolveProviderIconKey("qwenwork")).toBe("qwenwork");
+	});
+
+	it("renders a 24x24 SVG mark without inline dimension styles", () => {
+		const markup = renderToStaticMarkup(createElement(ProviderIcons.qwenwork, { size: "sm", className: "h-4 w-4 shrink-0" }));
+		expect(markup.startsWith("<svg")).toBe(true);
+		expect(markup).not.toContain("<span");
+		expect(markup).toContain('viewBox="0 0 24 24"');
+		expect(markup).toContain('aria-label="QwenWork"');
+		expect(markup).toContain("<title>QwenWork</title>");
+		expect(markup).not.toMatch(/style="/);
+	});
+
+	it("preserves caller size utility classes via RenderProviderIcon without inline style overrides", () => {
+		const markup = renderToStaticMarkup(
+			createElement(RenderProviderIcon, { provider: "qwenwork", size: "sm", className: "h-4 w-4 shrink-0" }),
+		);
+		expect(markup.startsWith("<svg")).toBe(true);
+		expect(markup).toContain("h-4 w-4 shrink-0");
+		expect(markup).not.toMatch(/style="/);
+	});
+});

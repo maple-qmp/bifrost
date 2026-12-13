@@ -53,3 +53,122 @@ describe("getModels", () => {
 		await vi.waitFor(() => expect(listings()).toHaveLength(2));
 	});
 });
+
+describe("providerAccountAction", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it("dispatches QwenWork account actions with expected URLs, methods, and bodies", async () => {
+		const calls: { method: string; url: string; body: string }[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: Request) => {
+				const bodyText = input.method === "GET" || input.method === "DELETE" ? "" : await input.clone().text();
+				calls.push({ method: input.method, url: input.url, body: bodyText });
+				const pathname = new URL(input.url).pathname;
+				if (pathname.endsWith("/account/login/poll")) {
+					return new Response(JSON.stringify({ status: "pending", account: { connected: false } }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				return new Response(JSON.stringify({ connected: true }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}),
+		);
+
+		const store = configureStore({
+			reducer: { [baseApi.reducerPath]: baseApi.reducer },
+			middleware: (getDefault) => getDefault({ serializableCheck: false }).concat(baseApi.middleware),
+		});
+
+		await store.dispatch(providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "login", origin: "prod" }));
+		await store.dispatch(
+			providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "login/poll", session_id: "sess-1" }),
+		);
+		await store.dispatch(
+			providersApi.endpoints.providerAccountAction.initiate({
+				provider: "qwenwork",
+				action: "import",
+				access_token: "tok-1",
+				refresh_token: "rt-1",
+			}),
+		);
+		await store.dispatch(
+			providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "models/probe", models: ["flash"] }),
+		);
+		await store.dispatch(providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "fingerprint/rotate" }));
+		await store.dispatch(
+			providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "wasm/check", wasm_path: "/tmp/a.wasm" }),
+		);
+		await store.dispatch(providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "disconnect" }));
+
+		expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+			"POST /api/providers/qwenwork/account/login",
+			"POST /api/providers/qwenwork/account/login/poll",
+			"POST /api/providers/qwenwork/account/import",
+			"POST /api/providers/qwenwork/account/models/probe",
+			"POST /api/providers/qwenwork/account/fingerprint/rotate",
+			"POST /api/providers/qwenwork/account/wasm/check",
+			"DELETE /api/providers/qwenwork/account",
+		]);
+		expect(JSON.parse(calls[0].body)).toEqual({ origin: "prod" });
+		expect(JSON.parse(calls[1].body)).toEqual({ session_id: "sess-1" });
+		expect(JSON.parse(calls[2].body)).toEqual({ access_token: "tok-1", refresh_token: "rt-1" });
+		expect(JSON.parse(calls[3].body)).toEqual({ models: ["flash"] });
+		expect(calls[4].body).toBe("");
+		expect(JSON.parse(calls[5].body)).toEqual({ wasm_path: "/tmp/a.wasm" });
+		expect(calls[6].body).toBe("");
+	});
+
+	it("invalidates Models only when login/poll completes", async () => {
+		let pollStatus = "pending";
+		let modelGets = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async (input: Request) => {
+				const pathname = new URL(input.url).pathname;
+				if (pathname.endsWith("/models")) {
+					modelGets += 1;
+					return new Response(JSON.stringify({ models: [], total: 0 }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				if (pathname.endsWith("/account/login/poll")) {
+					return new Response(JSON.stringify({ status: pollStatus, account: { connected: pollStatus === "completed" } }), {
+						status: 200,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				return new Response(JSON.stringify({ connected: true }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}),
+		);
+
+		const store = configureStore({
+			reducer: { [baseApi.reducerPath]: baseApi.reducer },
+			middleware: (getDefault) => getDefault({ serializableCheck: false }).concat(baseApi.middleware),
+		});
+
+		await store.dispatch(providersApi.endpoints.getModels.initiate({ provider: "qwenwork", unfiltered: true }));
+		expect(modelGets).toBe(1);
+
+		await store.dispatch(
+			providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "login/poll", session_id: "s1" }),
+		);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(modelGets).toBe(1);
+
+		pollStatus = "completed";
+		await store.dispatch(
+			providersApi.endpoints.providerAccountAction.initiate({ provider: "qwenwork", action: "login/poll", session_id: "s1" }),
+		);
+		await vi.waitFor(() => expect(modelGets).toBe(2));
+	});
+});
