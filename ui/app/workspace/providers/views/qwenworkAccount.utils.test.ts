@@ -153,6 +153,14 @@ describe("qwenworkAccount.utils", () => {
 				fatal: true,
 				message: "QwenWork login session expired; start login again",
 			});
+			expect(classifyLoginPollError({ status: 400, message: "qwenwork login code_challenge_method mismatch" }, 1)).toEqual({
+				fatal: true,
+				message: "qwenwork login code_challenge_method mismatch",
+			});
+			expect(classifyLoginPollError({ status: 400, message: "login session was replaced or cancelled" }, 1)).toEqual({
+				fatal: true,
+				message: "login session was replaced or cancelled",
+			});
 		});
 
 		it("formats countdown seconds cleanly", () => {

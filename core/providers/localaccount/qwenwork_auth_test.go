@@ -309,11 +309,38 @@ func TestQwenWorkSingleflightRefreshAndRedaction(t *testing.T) {
 	}
 	require.Equal(t, int32(1), refreshCalls.Load())
 
-	// Verify redactor removes Bearer tokens, JWTs, ory_rt_ tokens, and truncates long errors.
-	dirty := "failed with Bearer secret123 and " + freshTok + " and ory_rt_abc123 " + strings.Repeat("x", 600)
+	// Verify redactor removes Bearer tokens, JWTs, ory_rt_/ory_at_ tokens, JSON secrets, and truncates long errors.
+	dirty := `failed with Bearer secret123 and ` + freshTok + ` and ory_rt_abc123 and ory_at_xyz789 {"token":"opaque-tok","device_token":"dev-tok","accessToken":"cam-acc","refreshToken":"cam-ref"} ` + strings.Repeat("x", 600)
 	clean := redactQwenWorkError(dirty)
 	require.NotContains(t, clean, "secret123")
 	require.NotContains(t, clean, freshTok)
 	require.NotContains(t, clean, "ory_rt_abc123")
+	require.NotContains(t, clean, "ory_at_xyz789")
+	require.NotContains(t, clean, "opaque-tok")
+	require.NotContains(t, clean, "dev-tok")
+	require.NotContains(t, clean, "cam-acc")
+	require.NotContains(t, clean, "cam-ref")
 	require.LessOrEqual(t, len([]rune(clean)), 500)
+}
+
+func TestQwenWorkTokenGrantScalarDataField(t *testing.T) {
+	t.Run("pending response with empty scalar data", func(t *testing.T) {
+		grant, err := parseQwenWorkTokenGrant([]byte(`{"code":"NOT_FOUND","status":"pending","data":""}`))
+		require.NoError(t, err)
+		require.Empty(t, grant.AccessToken)
+		require.Equal(t, "pending", grant.Status)
+	})
+
+	t.Run("success response with empty scalar data does not shadow outer token", func(t *testing.T) {
+		grant, err := parseQwenWorkTokenGrant([]byte(`{"code":"ok","token":"tok-1","refresh_token":"ref-1","data":""}`))
+		require.NoError(t, err)
+		require.Equal(t, "tok-1", grant.AccessToken)
+		require.Equal(t, "ref-1", grant.RefreshToken)
+	})
+
+	t.Run("success response prefers device_token over token", func(t *testing.T) {
+		grant, err := parseQwenWorkTokenGrant([]byte(`{"code":"ok","device_token":"dev-1","token":"tok-1","data":""}`))
+		require.NoError(t, err)
+		require.Equal(t, "dev-1", grant.AccessToken)
+	})
 }

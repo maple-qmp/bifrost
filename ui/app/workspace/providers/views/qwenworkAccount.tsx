@@ -57,7 +57,12 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 
 	// PKCE login modal state
 	const [loginOpen, setLoginOpen] = useState(false);
-	const [loginSession, setLoginSession] = useState<{ session_id: string; url: string; expires_in?: number } | null>(null);
+	const [loginSession, setLoginSession] = useState<{
+		session_id: string;
+		url: string;
+		expires_in?: number;
+		expires_at_ms?: number;
+	} | null>(null);
 	const [loginPollState, setLoginPollState] = useState<string>("");
 	const [loginWarning, setLoginWarning] = useState("");
 	const [loginError, setLoginError] = useState("");
@@ -188,23 +193,24 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 	}, [loginOpen, loginSession?.session_id, loginError, loginPollState, pollOnce]);
 
 	useEffect(() => {
-		if (!loginOpen || !loginSession?.session_id) return;
+		if (!loginOpen || !loginSession?.session_id || !loginSession.expires_at_ms) return;
 		if (loginError || loginPollState === "completed" || loginPollState === "failed") return;
-		const timer = window.setInterval(() => {
-			setLoginRemainingSec((prev) => {
-				if (prev <= 1) {
-					setLoginWarning("");
-					setLoginError("Authorization session timed out. Click Start again to generate a new link.");
-					setLoginPollState("failed");
-					return 0;
-				}
-				return prev - 1;
-			});
-		}, 1000);
+		const expiresAtMs = loginSession.expires_at_ms;
+		const updateCountdown = () => {
+			const rem = Math.max(0, Math.ceil((expiresAtMs - Date.now()) / 1000));
+			setLoginRemainingSec(rem);
+			if (rem <= 0) {
+				setLoginWarning("");
+				setLoginError("Authorization session timed out. Click Start again to generate a new link.");
+				setLoginPollState("failed");
+			}
+		};
+		updateCountdown();
+		const timer = window.setInterval(updateCountdown, 1000);
 		return () => {
 			window.clearInterval(timer);
 		};
-	}, [loginOpen, loginSession?.session_id, loginError, loginPollState]);
+	}, [loginOpen, loginSession?.session_id, loginSession?.expires_at_ms, loginError, loginPollState]);
 
 	const startLoginFlow = async () => {
 		setError("");
@@ -225,8 +231,14 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 				...(originVal ? { origin: originVal } : {}),
 			}).unwrap();
 			if (res.session_id && res.url) {
-				setLoginSession({ session_id: res.session_id, url: res.url, expires_in: res.expires_in });
-				setLoginRemainingSec(typeof res.expires_in === "number" && res.expires_in > 0 ? res.expires_in : 300);
+				const expiresInSec = typeof res.expires_in === "number" && res.expires_in > 0 ? res.expires_in : 300;
+				setLoginSession({
+					session_id: res.session_id,
+					url: res.url,
+					expires_in: res.expires_in,
+					expires_at_ms: Date.now() + expiresInSec * 1000,
+				});
+				setLoginRemainingSec(expiresInSec);
 				setLoginPollState("pending");
 			} else {
 				setLoginError("Server did not return a QwenWork login URL or session ID.");
@@ -808,6 +820,7 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 					setLoginOpen(open);
 					if (!open) {
 						setLoginError("");
+						setLoginWarning("");
 					}
 				}}
 			>
@@ -877,7 +890,7 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 							<Button
 								type="button"
 								variant="outline"
-								disabled={isActionLoading}
+								disabled={isActionLoading || loginRemainingSec <= 0}
 								onClick={() => void pollOnce(loginSession.session_id, { manual: true })}
 								data-testid="qwenwork-login-poll-now"
 							>

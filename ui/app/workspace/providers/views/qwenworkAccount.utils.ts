@@ -321,7 +321,8 @@ export function classifyLoginPollError(
 		lower.includes("expired") ||
 		lower.includes("no matching qwenwork login session") ||
 		lower.includes("nonce mismatch") ||
-		lower.includes("challenge mismatch") ||
+		(lower.includes("challenge") && lower.includes("mismatch")) ||
+		lower.includes("replaced or cancelled") ||
 		status === 401 ||
 		status === 403;
 

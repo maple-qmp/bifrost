@@ -38,8 +38,8 @@ const (
 var (
 	qwenBearerRe     = regexp.MustCompile(`(?i)Bearer\s+\S+`)
 	qwenJWTRe        = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-	qwenRefreshRe    = regexp.MustCompile(`ory_rt_[A-Za-z0-9._~-]+`)
-	qwenJSONSecretRe = regexp.MustCompile(`(?i)"(access_token|refresh_token|security_oauth_token|encrypt_user_info|key|cosy-key)"\s*:\s*"[^"]*"`)
+	qwenRefreshRe    = regexp.MustCompile(`ory_(?:rt|at)_[A-Za-z0-9._~-]+`)
+	qwenJSONSecretRe = regexp.MustCompile(`(?i)"(token|device_token|access_token|accessToken|refresh_token|refreshToken|security_oauth_token|encrypt_user_info|key|cosy-key)"\s*:\s*"[^"]*"`)
 	qwenHdrSecretRe  = regexp.MustCompile(`(?i)(cosy-key|authorization)\s*[:=]\s*[^\s,;]+`)
 )
 
@@ -853,10 +853,14 @@ func unwrapQwenNestedData(raw []byte) []byte {
 		var env struct {
 			Data json.RawMessage `json:"data"`
 		}
-		if json.Unmarshal(cur, &env) != nil || len(env.Data) == 0 || bytes.Equal(bytes.TrimSpace(env.Data), []byte("null")) {
+		if json.Unmarshal(cur, &env) != nil || len(env.Data) == 0 {
 			break
 		}
-		cur = bytes.TrimSpace(env.Data)
+		trimmed := bytes.TrimSpace(env.Data)
+		if len(trimmed) == 0 || (trimmed[0] != '{' && trimmed[0] != '[') {
+			break
+		}
+		cur = trimmed
 	}
 	return cur
 }
@@ -962,13 +966,13 @@ func parseQwenWorkTokenGrant(raw []byte) (qwenWorkTokenGrant, error) {
 
 	now := time.Now()
 	expMS := normalizeExpiryMS(
-		firstNonZeroInt64(parseFlexibleTimeMSWithNow(wire.ExpiresAt, now), parseFlexibleTimeMSWithNow(wire.ExpiresAtCam, now)),
+		firstNonZeroInt64(parseFlexibleTimeMS(wire.ExpiresAt), parseFlexibleTimeMS(wire.ExpiresAtCam)),
 		firstNonZeroFloat(parseFlexibleDurationSec(wire.ExpiresIn), parseFlexibleDurationSec(wire.ExpiresInCam)),
 		access,
 		now,
 	)
 	refreshExpMS := normalizeExpiryMS(
-		firstNonZeroInt64(parseFlexibleTimeMSWithNow(wire.RefreshTokenExpiresAt, now), parseFlexibleTimeMSWithNow(wire.RefreshExpiresAt, now)),
+		firstNonZeroInt64(parseFlexibleTimeMS(wire.RefreshTokenExpiresAt), parseFlexibleTimeMS(wire.RefreshExpiresAt)),
 		firstNonZeroFloat(parseFlexibleDurationSec(wire.RefreshTokenExpiresIn), parseFlexibleDurationSec(wire.RefreshExpiresIn)),
 		"",
 		now,
@@ -1004,10 +1008,6 @@ func parseFlexibleDurationSec(raw json.RawMessage) float64 {
 		}
 	}
 	return 0
-}
-
-func parseFlexibleTimeMSWithNow(raw json.RawMessage, _ time.Time) int64 {
-	return parseFlexibleTimeMS(raw)
 }
 
 func normalizeExpiryMS(absMS int64, expInSec float64, jwtToken string, now time.Time) int64 {
