@@ -481,8 +481,7 @@ func (p *Provider) ProbeQwenWorkModels(ctx context.Context, models []string) (*Q
 	seen := make(map[string]bool)
 	sourceList := models
 	if len(sourceList) == 0 {
-		bCtx := schemas.NewBifrostContext(ctx, schemas.NoDeadline)
-		if listed, listErr := p.qwenListModels(bCtx); listErr == nil && listed != nil && len(listed.Data) > 0 {
+		if listed, listErr := p.qwenListModelsContext(ctx); listErr == nil && listed != nil && len(listed.Data) > 0 {
 			sourceList = make([]string, 0, len(listed.Data))
 			for _, m := range listed.Data {
 				sourceList = append(sourceList, m.ID)

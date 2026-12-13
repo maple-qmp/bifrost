@@ -1132,3 +1132,118 @@ func TestQwenWorkProbeModelsUsesDynamicCatalogWhenEmpty(t *testing.T) {
 	require.Equal(t, "deepseek-v4-pro", res.Results[0].Model)
 	require.Equal(t, "available", res.Results[0].Status)
 }
+
+func TestQwenWorkListModelsTolerantFieldParsing(t *testing.T) {
+	t.Run("auxiliary_type_mismatches_and_server_model_merge", func(t *testing.T) {
+		raw := `{
+			"schema_version": 2,
+			"catalog": [
+				{
+					"id": 1001,
+					"key": "deepseek-v4-pro",
+					"enable": true,
+					"source": 1,
+					"provider": {"name": "deepseek"},
+					"i18n": {
+						"display_name": {"meta": 123, "nested": {"a": 1}, "bad": true, "zh": "深度求索 V4 Pro"},
+						"description": {"count": 42, "en": "Reasoning model"}
+					},
+					"context_config": [
+						"bad-entry",
+						{"is_default": "not-a-bool", "token_count": 999},
+						{"is_default": true, "token_count": 131072}
+					]
+				},
+				{
+					"id": 1002,
+					"key": "qwork-plus",
+					"provider": {"id": 42},
+					"source": 2,
+					"server_model": {
+						"display_name": "From Server Model",
+						"max_output_tokens": 16384
+					},
+					"display_name": "Top Override"
+				}
+			]
+		}`
+		models, err := parseQwenWorkChatModes([]byte(raw))
+		require.NoError(t, err)
+		require.Len(t, models, 2)
+
+		m0 := models[0]
+		require.Equal(t, "qwenwork/deepseek-v4-pro", m0.ID)
+		require.NotNil(t, m0.OwnedBy)
+		require.Equal(t, "deepseek", *m0.OwnedBy)
+		require.NotNil(t, m0.Name)
+		require.Equal(t, "深度求索 V4 Pro", *m0.Name)
+		require.NotNil(t, m0.Description)
+		require.Equal(t, "Reasoning model", *m0.Description)
+		require.NotNil(t, m0.ContextLength)
+		require.Equal(t, 131072, *m0.ContextLength)
+
+		m1 := models[1]
+		require.Equal(t, "qwenwork/qwork-plus", m1.ID)
+		require.NotNil(t, m1.OwnedBy)
+		require.Equal(t, "qwenwork", *m1.OwnedBy)
+		require.NotNil(t, m1.Name)
+		require.Equal(t, "Top Override", *m1.Name)
+		require.NotNil(t, m1.MaxOutputTokens)
+		require.Equal(t, 16384, *m1.MaxOutputTokens)
+	})
+
+	t.Run("scenes_with_non_array_metadata_keys", func(t *testing.T) {
+		raw := `{
+			"scenes": {
+				"version": 2,
+				"meta": {"env": "prod"},
+				"qwork": [
+					{"key": "flash", "id": 99, "enable": true}
+				]
+			}
+		}`
+		models, err := parseQwenWorkChatModes([]byte(raw))
+		require.NoError(t, err)
+		require.Len(t, models, 1)
+		require.Equal(t, "qwenwork/flash", models[0].ID)
+	})
+}
+
+func TestQwenWorkListModelsContextDeadlineDoesNotPolluteCache(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/adapter/user/account-context":
+			fmt.Fprint(w, `{"uid":"u-deadline-1"}`)
+		case "/api/v1/adapter/user/balance":
+			fmt.Fprint(w, `{"available":100,"total":100}`)
+		case "/api/v1/adapter/user/wallets":
+			fmt.Fprint(w, `[]`)
+		case qwenWorkChatModesPath:
+			n := calls.Add(1)
+			if n == 1 {
+				<-r.Context().Done()
+				return
+			}
+			fmt.Fprint(w, `{"schema_version":2,"catalog":[{"key":"deepseek-v4-pro","enable":true}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	p, _ := setupTestQwenProvider(t, srv.URL, nil)
+
+	shortCtx, cancel := schemas.NewBifrostContextWithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	fallback, bErr := p.ListModels(shortCtx, nil, nil)
+	require.Nil(t, bErr)
+	require.Len(t, fallback.Data, len(qwenWorkPresetModels))
+	require.EqualValues(t, 1, calls.Load())
+
+	fresh, bErr2 := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr2)
+	require.EqualValues(t, 2, calls.Load())
+	require.Len(t, fresh.Data, 1)
+	require.Equal(t, "qwenwork/deepseek-v4-pro", fresh.Data[0].ID)
+}
