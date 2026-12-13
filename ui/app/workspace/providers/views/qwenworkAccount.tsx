@@ -23,8 +23,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
 import {
+	classifyLoginPollError,
 	describeWasmStatus,
 	formatCreditsSummary,
+	formatLoginCountdown,
 	formatModelProbeStatus,
 	formatQwenCheckinStatus,
 	formatSafeTimestamp,
@@ -57,8 +59,11 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 	const [loginOpen, setLoginOpen] = useState(false);
 	const [loginSession, setLoginSession] = useState<{ session_id: string; url: string; expires_in?: number } | null>(null);
 	const [loginPollState, setLoginPollState] = useState<string>("");
+	const [loginWarning, setLoginWarning] = useState("");
 	const [loginError, setLoginError] = useState("");
+	const [loginRemainingSec, setLoginRemainingSec] = useState<number>(0);
 	const pollInFlightRef = useRef(false);
+	const pollFailuresRef = useRef(0);
 
 	// Manual token import modal state
 	const [importOpen, setImportOpen] = useState(false);
@@ -123,8 +128,14 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 	}, [data?.connected, data?.credits, data?.identity, data?.expires_at, action, provider.name, refetch]);
 
 	const pollOnce = useCallback(
-		async (sessionId: string) => {
+		async (sessionId: string, options?: { manual?: boolean }) => {
 			if (pollInFlightRef.current) return;
+			if (options?.manual) {
+				pollFailuresRef.current = 0;
+				setLoginError("");
+				setLoginWarning("");
+				setLoginPollState("pending");
+			}
 			pollInFlightRef.current = true;
 			try {
 				const res = await action({
@@ -132,17 +143,32 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 					action: "login/poll",
 					session_id: sessionId,
 				}).unwrap();
+				pollFailuresRef.current = 0;
+				setLoginWarning("");
+				setLoginError("");
 				const nextStatus = res.status ?? res.account?.login_state ?? "pending";
 				setLoginPollState(nextStatus);
 				if (nextStatus === "completed" || res.account?.connected) {
 					setLoginOpen(false);
 					setLoginSession(null);
 					setLoginError("");
+					setLoginWarning("");
 					await refetch();
 				}
 			} catch (err) {
-				setLoginError(getErrorMessage(err));
-				setLoginPollState("failed");
+				pollFailuresRef.current += 1;
+				const parsedMessage = getErrorMessage(err);
+				const decision = classifyLoginPollError(
+					typeof err === "object" && err !== null ? { ...(err as Record<string, unknown>), message: parsedMessage } : parsedMessage,
+					pollFailuresRef.current,
+				);
+				if (decision.fatal) {
+					setLoginWarning("");
+					setLoginError(decision.message || parsedMessage);
+					setLoginPollState("failed");
+				} else {
+					setLoginWarning(`Temporary poll failure (${pollFailuresRef.current}/5), retrying: ${decision.message || parsedMessage}`);
+				}
 			} finally {
 				pollInFlightRef.current = false;
 			}
@@ -161,11 +187,33 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 		};
 	}, [loginOpen, loginSession?.session_id, loginError, loginPollState, pollOnce]);
 
+	useEffect(() => {
+		if (!loginOpen || !loginSession?.session_id) return;
+		if (loginError || loginPollState === "completed" || loginPollState === "failed") return;
+		const timer = window.setInterval(() => {
+			setLoginRemainingSec((prev) => {
+				if (prev <= 1) {
+					setLoginWarning("");
+					setLoginError("Authorization session timed out. Click Start again to generate a new link.");
+					setLoginPollState("failed");
+					return 0;
+				}
+				return prev - 1;
+			});
+		}, 1000);
+		return () => {
+			window.clearInterval(timer);
+		};
+	}, [loginOpen, loginSession?.session_id, loginError, loginPollState]);
+
 	const startLoginFlow = async () => {
 		setError("");
 		setLoginError("");
+		setLoginWarning("");
+		pollFailuresRef.current = 0;
 		setLoginPollState("starting");
 		setLoginSession(null);
+		setLoginRemainingSec(0);
 		setCopiedUrl(false);
 		setLoginOpen(true);
 		setActiveOp("login");
@@ -178,6 +226,7 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 			}).unwrap();
 			if (res.session_id && res.url) {
 				setLoginSession({ session_id: res.session_id, url: res.url, expires_in: res.expires_in });
+				setLoginRemainingSec(typeof res.expires_in === "number" && res.expires_in > 0 ? res.expires_in : 300);
 				setLoginPollState("pending");
 			} else {
 				setLoginError("Server did not return a QwenWork login URL or session ID.");
@@ -787,6 +836,7 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 										type="button"
 										variant="outline"
 										size="sm"
+										aria-label="Copy authorization URL"
 										onClick={async () => {
 											await navigator.clipboard?.writeText(loginSession.url);
 											setCopiedUrl(true);
@@ -798,7 +848,7 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 								</div>
 								<p className="text-muted-foreground text-xs" data-testid="qwenwork-login-status">
 									{loginPollState === "pending"
-										? "Waiting for authorization in browser..."
+										? `Waiting for authorization in browser... (${formatLoginCountdown(loginRemainingSec)} remaining)`
 										: loginPollState
 											? `Authorization status: ${loginPollState}`
 											: "Polling..."}
@@ -809,6 +859,12 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 								Starting PKCE authorization session...
 							</p>
 						) : null}
+
+						{loginWarning && !loginError && (
+							<p role="status" className="text-xs text-amber-600 dark:text-amber-400" data-testid="qwenwork-login-warning">
+								{loginWarning}
+							</p>
+						)}
 
 						{loginError && (
 							<p role="alert" className="text-destructive text-sm" data-testid="qwenwork-login-error">
@@ -822,7 +878,7 @@ export default function QwenWorkAccount({ provider, canUpdate }: { provider: Mod
 								type="button"
 								variant="outline"
 								disabled={isActionLoading}
-								onClick={() => void pollOnce(loginSession.session_id)}
+								onClick={() => void pollOnce(loginSession.session_id, { manual: true })}
 								data-testid="qwenwork-login-poll-now"
 							>
 								Check status

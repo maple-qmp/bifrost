@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -162,6 +163,9 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		result = manager.Status()
 	}
 	if err != nil {
+		if logger != nil {
+			logger.Warn(fmt.Sprintf("local account action failed: provider=%s path=%s err=%s", name, path, err.Error()))
+		}
 		SendError(ctx, fasthttp.StatusBadRequest, err.Error())
 		return
 	}

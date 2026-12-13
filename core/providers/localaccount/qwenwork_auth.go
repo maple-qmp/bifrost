@@ -17,6 +17,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,7 +28,7 @@ import (
 
 const (
 	qwenWorkProdOrigin    = "https://gateway.qwenwork.cn"
-	qwenWorkDailyOrigin   = "https://daily-gateway.qwenwork.cn"
+	qwenWorkDailyOrigin   = "https://daily.gateway.qwenwork.cn"
 	qwenWorkClientID      = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
 	qwenWorkRedirectURI   = "qwenwork-cn://"
 	qwenWorkRefreshMargin = 5 * time.Minute
@@ -271,13 +273,43 @@ func qwenBuildNumberFromRelease(releaseVer string) string {
 	return ""
 }
 
+func defaultQwenPlatformAndArch() (string, string) {
+	plat := runtime.GOOS
+	if plat == "windows" {
+		plat = "win32"
+	}
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	return plat, arch
+}
+
 func (m *Manager) qwenClientHeadersLocked(cred *qwenWorkCredential) map[string]string {
 	clientVer, releaseVer := m.qwenVersionsLocked()
+	plat, arch := defaultQwenPlatformAndArch()
+	ua := "QwenWork/" + clientVer
+	if cred != nil {
+		if cred.DeviceProfile.OS != "" {
+			plat = cred.DeviceProfile.OS
+		}
+		if cred.DeviceProfile.Arch != "" {
+			arch = cred.DeviceProfile.Arch
+		}
+		if cred.DeviceProfile.UserAgent != "" {
+			ua = cred.DeviceProfile.UserAgent
+		}
+	}
 	h := map[string]string{
 		"Accept":                     "application/json",
+		"User-Agent":                 ua,
 		"X-Request-Id":               uuid.NewString(),
 		"X-QwenWork-Version":         clientVer,
 		"X-QwenWork-Release-Version": releaseVer,
+		"X-QwenWork-Platform":        plat,
+		"X-QwenWork-Arch":            arch,
+		"X-QwenWork-Channel":         "stable",
+		"X-QwenWork-App-Mode":        "standard",
 		"Login-Version":              "v2",
 		"Cosy-Version":               clientVer,
 	}
@@ -287,9 +319,6 @@ func (m *Manager) qwenClientHeadersLocked(cred *qwenWorkCredential) map[string]s
 	if cred != nil {
 		if cred.MachineID != "" {
 			h["Cosy-MachineId"] = cred.MachineID
-		}
-		if cred.DeviceProfile.UserAgent != "" {
-			h["User-Agent"] = cred.DeviceProfile.UserAgent
 		}
 		if cred.AccessToken != "" {
 			h["Authorization"] = "Bearer " + cred.AccessToken
@@ -483,7 +512,7 @@ func (m *Manager) StartQwenWorkLogin(origin string) (*LoginStart, error) {
 	verifier := randomPKCEVerifier()
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-	nonce := randomHex16()
+	nonce := uuid.NewString()
 	sessionID := randomID()
 	machineID := uuid.NewString()
 
@@ -513,12 +542,12 @@ func (m *Manager) StartQwenWorkLogin(origin string) (*LoginStart, error) {
 	}()
 
 	q := url.Values{
-		"client_id":             {qwenWorkClientID},
-		"redirect_uri":          {qwenWorkRedirectURI},
-		"nonce":                 {nonce},
-		"code_challenge":        {challenge},
-		"code_challenge_method": {"S256"},
-		"machine_id":            {machineID},
+		"client_id":        {qwenWorkClientID},
+		"redirect_uri":     {qwenWorkRedirectURI},
+		"nonce":            {nonce},
+		"challenge":        {challenge},
+		"challenge_method": {"S256"},
+		"machine_id":       {machineID},
 	}
 	return &LoginStart{
 		SessionID: sessionID,
@@ -586,8 +615,21 @@ func (m *Manager) PollQwenWorkLogin(ctx context.Context, sessionID string) (*Qwe
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusAccepted {
 		return &QwenWorkLoginPollResult{Status: "pending", Account: m.Status()}, nil
 	}
+	flowState := strings.TrimSpace(resp.Header.Get("x-device-flow-state"))
+	failureReason := strings.TrimSpace(resp.Header.Get("x-device-flow-failure-reason"))
+	if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) &&
+		flowState != "failed" && failureReason == "" {
+		return &QwenWorkLoginPollResult{Status: "pending", Account: m.Status()}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("qwenwork login poll rejected (HTTP %d): %s", resp.StatusCode, redactQwenWorkError(string(raw)))
+		diag := ""
+		if flowState != "" {
+			diag += " state=" + redactQwenWorkError(flowState)
+		}
+		if failureReason != "" {
+			diag += " reason=" + redactQwenWorkError(failureReason)
+		}
+		return nil, fmt.Errorf("qwenwork login poll rejected (HTTP %d%s): %s", resp.StatusCode, diag, redactQwenWorkError(string(raw)))
 	}
 
 	grant, err := parseQwenWorkTokenGrant(raw)
@@ -603,11 +645,14 @@ func (m *Manager) PollQwenWorkLogin(ctx context.Context, sessionID string) (*Qwe
 	if grant.CodeChallenge != "" && grant.CodeChallenge != challenge {
 		return nil, errors.New("qwenwork login code_challenge mismatch")
 	}
+	if grant.CodeChallengeMethod != "" && grant.CodeChallengeMethod != "S256" {
+		return nil, errors.New("qwenwork login code_challenge_method mismatch")
+	}
 	if strings.ContainsAny(grant.AccessToken+grant.RefreshToken, "\r\n\x00") {
 		return nil, errors.New("invalid characters in qwenwork token grant")
 	}
 
-	cred, err := m.buildQwenWorkCredentialFromGrant(ctx, origin, grant, "")
+	cred, err := m.buildQwenWorkCredentialFromGrant(ctx, origin, grant, grant.UserID)
 	if err != nil {
 		return nil, err
 	}
@@ -662,7 +707,7 @@ func (m *Manager) ImportQwenWorkToken(ctx context.Context, req QwenWorkImportReq
 	grant := qwenWorkTokenGrant{
 		AccessToken:     access,
 		RefreshToken:    refresh,
-		AccessExpiresMS: normalizeExpiryMS(0, 0, 0, 0, access, time.Now()),
+		AccessExpiresMS: normalizeExpiryMS(0, 0, access, time.Now()),
 	}
 	cred, err := m.buildQwenWorkCredentialFromGrant(ctx, origin, grant, uid)
 	if err != nil {
@@ -790,94 +835,187 @@ func (m *Manager) persistConnectedQwenWorkLocked(cred *qwenWorkCredential) error
 }
 
 type qwenWorkTokenGrant struct {
-	AccessToken      string
-	RefreshToken     string
-	AccessExpiresMS  int64
-	RefreshExpiresMS int64
-	Nonce            string
-	CodeChallenge    string
-	Status           string
+	AccessToken         string
+	RefreshToken        string
+	AccessExpiresMS     int64
+	RefreshExpiresMS    int64
+	Nonce               string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	UserID              string
+	UserName            string
+	Status              string
+}
+
+func unwrapQwenNestedData(raw []byte) []byte {
+	cur := bytes.TrimSpace(raw)
+	for depth := 0; depth < 4; depth++ {
+		var env struct {
+			Data json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(cur, &env) != nil || len(env.Data) == 0 || bytes.Equal(bytes.TrimSpace(env.Data), []byte("null")) {
+			break
+		}
+		cur = bytes.TrimSpace(env.Data)
+	}
+	return cur
+}
+
+func parseFlexibleString(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var num json.Number
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&num) == nil {
+		return strings.TrimSpace(num.String())
+	}
+	return ""
+}
+
+func firstNonEmptyString(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func firstNonZeroInt64(vals ...int64) int64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func firstNonZeroFloat(vals ...float64) float64 {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 func parseQwenWorkTokenGrant(raw []byte) (qwenWorkTokenGrant, error) {
 	var envelope struct {
-		Status string          `json:"status"`
-		Code   int             `json:"code"`
-		Data   json.RawMessage `json:"data"`
+		Status  string          `json:"status"`
+		Code    json.RawMessage `json:"code"`
+		Message string          `json:"message"`
+		Msg     string          `json:"msg"`
+		Data    json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return qwenWorkTokenGrant{}, errors.New("invalid qwenwork token JSON")
 	}
 
-	target := raw
-	if len(envelope.Data) > 0 && string(envelope.Data) != "null" {
-		target = envelope.Data
-	}
+	target := unwrapQwenNestedData(raw)
 
 	var wire struct {
-		Status           string  `json:"status"`
-		AccessToken      string  `json:"access_token"`
-		AccessTokenCam   string  `json:"accessToken"`
-		RefreshToken     string  `json:"refresh_token"`
-		RefreshTokenCam  string  `json:"refreshToken"`
-		ExpiresIn        float64 `json:"expires_in"`
-		ExpiresInCam     float64 `json:"expiresIn"`
-		ExpiresAt        float64 `json:"expires_at"`
-		ExpiresAtCam     float64 `json:"expiresAt"`
-		RefreshExpiresIn float64 `json:"refresh_expires_in"`
-		RefreshExpiresAt float64 `json:"refresh_expires_at"`
-		Nonce            string  `json:"nonce"`
-		CodeChallenge    string  `json:"code_challenge"`
+		Status                string          `json:"status"`
+		DeviceToken           string          `json:"device_token"`
+		Token                 string          `json:"token"`
+		AccessToken           string          `json:"access_token"`
+		AccessTokenCam        string          `json:"accessToken"`
+		RefreshToken          string          `json:"refresh_token"`
+		RefreshTokenCam       string          `json:"refreshToken"`
+		ExpiresIn             json.RawMessage `json:"expires_in"`
+		ExpiresInCam          json.RawMessage `json:"expiresIn"`
+		ExpiresAt             json.RawMessage `json:"expires_at"`
+		ExpiresAtCam          json.RawMessage `json:"expiresAt"`
+		RefreshTokenExpiresIn json.RawMessage `json:"refresh_token_expires_in"`
+		RefreshExpiresIn      json.RawMessage `json:"refresh_expires_in"`
+		RefreshTokenExpiresAt json.RawMessage `json:"refresh_token_expires_at"`
+		RefreshExpiresAt      json.RawMessage `json:"refresh_expires_at"`
+		Nonce                 string          `json:"nonce"`
+		CodeChallenge         string          `json:"code_challenge"`
+		CodeChallengeMethod   string          `json:"code_challenge_method"`
+		UserID                json.RawMessage `json:"user_id"`
+		UID                   json.RawMessage `json:"uid"`
+		UserName              string          `json:"user_name"`
 	}
 	if err := json.Unmarshal(target, &wire); err != nil {
 		return qwenWorkTokenGrant{}, errors.New("invalid qwenwork token grant payload")
 	}
 
-	access := strings.TrimSpace(wire.AccessToken)
+	access := firstNonEmptyString(wire.DeviceToken, wire.Token, wire.AccessToken, wire.AccessTokenCam)
+	refresh := firstNonEmptyString(wire.RefreshToken, wire.RefreshTokenCam)
+	status := firstNonEmptyString(wire.Status, envelope.Status)
+
 	if access == "" {
-		access = strings.TrimSpace(wire.AccessTokenCam)
-	}
-	refresh := strings.TrimSpace(wire.RefreshToken)
-	if refresh == "" {
-		refresh = strings.TrimSpace(wire.RefreshTokenCam)
-	}
-	status := wire.Status
-	if status == "" {
-		status = envelope.Status
+		codeStr := strings.ToUpper(parseFlexibleString(envelope.Code))
+		msg := firstNonEmptyString(envelope.Message, envelope.Msg)
+		if codeStr != "" && codeStr != "0" && codeStr != "200" && codeStr != "OK" && codeStr != "SUCCESS" &&
+			codeStr != "NOT_FOUND" && codeStr != "PENDING" && !strings.EqualFold(status, "pending") && msg != "" {
+			return qwenWorkTokenGrant{}, fmt.Errorf("qwenwork token grant rejected (%s): %s", codeStr, redactQwenWorkError(msg))
+		}
 	}
 
 	now := time.Now()
-	expMS := normalizeExpiryMS(wire.ExpiresAt, wire.ExpiresAtCam, wire.ExpiresIn, wire.ExpiresInCam, access, now)
-	refreshExpMS := normalizeExpiryMS(wire.RefreshExpiresAt, 0, wire.RefreshExpiresIn, 0, "", now)
+	expMS := normalizeExpiryMS(
+		firstNonZeroInt64(parseFlexibleTimeMSWithNow(wire.ExpiresAt, now), parseFlexibleTimeMSWithNow(wire.ExpiresAtCam, now)),
+		firstNonZeroFloat(parseFlexibleDurationSec(wire.ExpiresIn), parseFlexibleDurationSec(wire.ExpiresInCam)),
+		access,
+		now,
+	)
+	refreshExpMS := normalizeExpiryMS(
+		firstNonZeroInt64(parseFlexibleTimeMSWithNow(wire.RefreshTokenExpiresAt, now), parseFlexibleTimeMSWithNow(wire.RefreshExpiresAt, now)),
+		firstNonZeroFloat(parseFlexibleDurationSec(wire.RefreshTokenExpiresIn), parseFlexibleDurationSec(wire.RefreshExpiresIn)),
+		"",
+		now,
+	)
 
 	return qwenWorkTokenGrant{
-		AccessToken:      access,
-		RefreshToken:     refresh,
-		AccessExpiresMS:  expMS,
-		RefreshExpiresMS: refreshExpMS,
-		Nonce:            wire.Nonce,
-		CodeChallenge:    wire.CodeChallenge,
-		Status:           status,
+		AccessToken:         access,
+		RefreshToken:        refresh,
+		AccessExpiresMS:     expMS,
+		RefreshExpiresMS:    refreshExpMS,
+		Nonce:               strings.TrimSpace(wire.Nonce),
+		CodeChallenge:       strings.TrimSpace(wire.CodeChallenge),
+		CodeChallengeMethod: strings.TrimSpace(wire.CodeChallengeMethod),
+		UserID:              firstNonEmptyString(parseFlexibleString(wire.UserID), parseFlexibleString(wire.UID)),
+		UserName:            strings.TrimSpace(wire.UserName),
+		Status:              status,
 	}, nil
 }
 
-func normalizeExpiryMS(expAt, expAtCam, expIn, expInCam float64, jwtToken string, now time.Time) int64 {
-	at := expAt
-	if at == 0 {
-		at = expAtCam
+func parseFlexibleDurationSec(raw json.RawMessage) float64 {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return 0
 	}
-	if at > 0 {
-		if at < 1e11 {
-			return int64(at * 1000)
+	var f float64
+	if json.Unmarshal(raw, &f) == nil && f > 0 {
+		return f
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if v, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil && v > 0 {
+			return v
 		}
-		return int64(at)
 	}
-	in := expIn
-	if in == 0 {
-		in = expInCam
+	return 0
+}
+
+func parseFlexibleTimeMSWithNow(raw json.RawMessage, _ time.Time) int64 {
+	return parseFlexibleTimeMS(raw)
+}
+
+func normalizeExpiryMS(absMS int64, expInSec float64, jwtToken string, now time.Time) int64 {
+	if absMS > 0 {
+		return absMS
 	}
-	if in > 0 {
-		return now.Add(time.Duration(in) * time.Second).UnixMilli()
+	if expInSec > 0 {
+		return now.Add(time.Duration(expInSec) * time.Second).UnixMilli()
 	}
 	if claims := parseJWTPayloadClaims(jwtToken); claims != nil {
 		if exp, ok := claimFloat(claims, "exp"); ok && exp > 0 {
@@ -937,7 +1075,7 @@ func (m *Manager) fetchQwenAccountContext(ctx context.Context, origin, accessTok
 	m.mu.Unlock()
 	headers["Authorization"] = "Bearer " + accessToken
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/v1/adapter/user/account-context", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/api/v1/adapter/user/account-context?include=user,plan,quota,page,data_sharing", nil)
 	if err != nil {
 		return qwenAccountContextInfo{}, 0, err
 	}
@@ -958,47 +1096,70 @@ func (m *Manager) fetchQwenAccountContext(ctx context.Context, origin, accessTok
 		return qwenAccountContextInfo{}, resp.StatusCode, fmt.Errorf("account-context HTTP %d", resp.StatusCode)
 	}
 
-	var env struct {
-		Data json.RawMessage `json:"data"`
-	}
-	target := raw
-	if json.Unmarshal(raw, &env) == nil && len(env.Data) > 0 && string(env.Data) != "null" {
-		target = env.Data
-	}
+	target := unwrapQwenNestedData(raw)
 
 	var body struct {
-		UID            string `json:"uid"`
-		UserID         string `json:"user_id"`
-		Email          string `json:"email"`
-		Name           string `json:"name"`
-		Nickname       string `json:"nickname"`
-		OrganizationID string `json:"organization_id"`
-		OrgID          string `json:"org_id"`
-		Plan           string `json:"plan"`
-		PlanName       string `json:"plan_name"`
+		UID            json.RawMessage `json:"uid"`
+		UserID         json.RawMessage `json:"user_id"`
+		Email          string          `json:"email"`
+		Name           string          `json:"name"`
+		Nickname       string          `json:"nickname"`
+		OrganizationID json.RawMessage `json:"organization_id"`
+		OrgID          json.RawMessage `json:"org_id"`
+		Plan           json.RawMessage `json:"plan"`
+		PlanName       string          `json:"plan_name"`
+		User           *struct {
+			ID             json.RawMessage `json:"id"`
+			UID            json.RawMessage `json:"uid"`
+			Email          string          `json:"email"`
+			Name           string          `json:"name"`
+			Username       string          `json:"username"`
+			OrganizationID json.RawMessage `json:"organization_id"`
+			OrgID          json.RawMessage `json:"orgId"`
+			OrgIDSnake     json.RawMessage `json:"org_id"`
+		} `json:"user"`
 	}
 	if err := json.Unmarshal(target, &body); err != nil {
 		return qwenAccountContextInfo{}, resp.StatusCode, err
 	}
-	uid := strings.TrimSpace(body.UID)
-	if uid == "" {
-		uid = strings.TrimSpace(body.UserID)
+
+	var nestedPlan struct {
+		Name string `json:"name"`
 	}
-	name := strings.TrimSpace(body.Name)
-	if name == "" {
-		name = strings.TrimSpace(body.Nickname)
+	plan := parseFlexibleString(body.Plan)
+	if plan == "" && len(body.Plan) > 0 && json.Unmarshal(body.Plan, &nestedPlan) == nil {
+		plan = strings.TrimSpace(nestedPlan.Name)
 	}
-	orgID := strings.TrimSpace(body.OrganizationID)
-	if orgID == "" {
-		orgID = strings.TrimSpace(body.OrgID)
-	}
-	plan := strings.TrimSpace(body.Plan)
 	if plan == "" {
 		plan = strings.TrimSpace(body.PlanName)
 	}
+
+	var uid, email, name, orgID string
+	if body.User != nil {
+		uid = firstNonEmptyString(parseFlexibleString(body.User.ID), parseFlexibleString(body.User.UID))
+		email = strings.TrimSpace(body.User.Email)
+		name = firstNonEmptyString(body.User.Name, body.User.Username)
+		orgID = firstNonEmptyString(
+			parseFlexibleString(body.User.OrganizationID),
+			parseFlexibleString(body.User.OrgID),
+			parseFlexibleString(body.User.OrgIDSnake),
+		)
+	}
+	if uid == "" {
+		uid = firstNonEmptyString(parseFlexibleString(body.UID), parseFlexibleString(body.UserID))
+	}
+	if email == "" {
+		email = strings.TrimSpace(body.Email)
+	}
+	if name == "" {
+		name = firstNonEmptyString(body.Name, body.Nickname)
+	}
+	if orgID == "" {
+		orgID = firstNonEmptyString(parseFlexibleString(body.OrganizationID), parseFlexibleString(body.OrgID))
+	}
 	return qwenAccountContextInfo{
 		UID:            uid,
-		Email:          strings.TrimSpace(body.Email),
+		Email:          email,
 		Name:           name,
 		OrganizationID: orgID,
 		Plan:           plan,
@@ -1028,6 +1189,9 @@ func (m *Manager) buildQwenWorkCredentialFromGrant(ctx context.Context, origin s
 		email = claimString(claims, "email")
 	}
 	name := info.Name
+	if name == "" && grant.UserName != "" {
+		name = grant.UserName
+	}
 	if name == "" && claims != nil {
 		name = claimString(claims, "name", "nickname")
 	}

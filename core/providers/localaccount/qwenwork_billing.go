@@ -59,13 +59,7 @@ func (m *Manager) doQwenAuthedGet(ctx context.Context, path string) (int, []byte
 }
 
 func unwrapQwenDataJSON(raw []byte) []byte {
-	var env struct {
-		Data json.RawMessage `json:"data"`
-	}
-	if json.Unmarshal(raw, &env) == nil && len(env.Data) > 0 && string(env.Data) != "null" {
-		return env.Data
-	}
-	return raw
+	return unwrapQwenNestedData(raw)
 }
 
 func parseFlexibleInt64(raw json.RawMessage) int64 {
@@ -122,14 +116,15 @@ func parseFlexibleTimeMS(raw json.RawMessage) int64 {
 func parseQwenWorkBalance(raw []byte, now time.Time) (*CreditQuota, error) {
 	target := unwrapQwenDataJSON(raw)
 	var b struct {
-		Remain    json.RawMessage `json:"remain"`
-		Available json.RawMessage `json:"available"`
-		Balance   json.RawMessage `json:"balance"`
-		Used      json.RawMessage `json:"used"`
-		Total     json.RawMessage `json:"total"`
-		Frozen    json.RawMessage `json:"frozen"`
-		Plan      string          `json:"plan"`
-		PlanName  string          `json:"plan_name"`
+		Remain       json.RawMessage `json:"remain"`
+		Available    json.RawMessage `json:"available"`
+		Balance      json.RawMessage `json:"balance"`
+		Used         json.RawMessage `json:"used"`
+		Total        json.RawMessage `json:"total"`
+		Frozen       json.RawMessage `json:"frozen"`
+		FreezeCredit json.RawMessage `json:"freeze_credit"`
+		Plan         string          `json:"plan"`
+		PlanName     string          `json:"plan_name"`
 	}
 	if err := json.Unmarshal(target, &b); err != nil {
 		return nil, errors.New("invalid qwenwork balance payload")
@@ -144,6 +139,9 @@ func parseQwenWorkBalance(raw []byte, now time.Time) (*CreditQuota, error) {
 	used := parseFlexibleInt64(b.Used)
 	total := parseFlexibleInt64(b.Total)
 	frozen := parseFlexibleInt64(b.Frozen)
+	if frozen == 0 {
+		frozen = parseFlexibleInt64(b.FreezeCredit)
+	}
 	if total == 0 && (remain > 0 || used > 0) {
 		total = remain + used
 	}
@@ -169,9 +167,12 @@ func parseQwenWorkWallets(raw []byte) ([]QwenWorkWalletInfo, error) {
 	var list []json.RawMessage
 	if err := json.Unmarshal(target, &list); err != nil {
 		var wrapper struct {
-			Wallets []json.RawMessage `json:"wallets"`
-			Items   []json.RawMessage `json:"items"`
-			List    []json.RawMessage `json:"list"`
+			Wallets       []json.RawMessage `json:"wallets"`
+			Items         []json.RawMessage `json:"items"`
+			List          []json.RawMessage `json:"list"`
+			ActiveWallets *struct {
+				Wallets []json.RawMessage `json:"wallets"`
+			} `json:"active_wallets"`
 		}
 		if err2 := json.Unmarshal(target, &wrapper); err2 != nil {
 			return nil, errors.New("invalid qwenwork wallets payload")
@@ -179,6 +180,8 @@ func parseQwenWorkWallets(raw []byte) ([]QwenWorkWalletInfo, error) {
 		switch {
 		case len(wrapper.Wallets) > 0:
 			list = wrapper.Wallets
+		case wrapper.ActiveWallets != nil && len(wrapper.ActiveWallets.Wallets) > 0:
+			list = wrapper.ActiveWallets.Wallets
 		case len(wrapper.Items) > 0:
 			list = wrapper.Items
 		default:
@@ -192,6 +195,7 @@ func parseQwenWorkWallets(raw []byte) ([]QwenWorkWalletInfo, error) {
 			ID         string          `json:"id"`
 			WalletID   string          `json:"wallet_id"`
 			Kind       string          `json:"kind"`
+			WalletType string          `json:"wallet_type"`
 			Type       string          `json:"type"`
 			Name       string          `json:"name"`
 			Title      string          `json:"title"`
@@ -214,6 +218,9 @@ func parseQwenWorkWallets(raw []byte) ([]QwenWorkWalletInfo, error) {
 			id = strings.TrimSpace(w.WalletID)
 		}
 		kind := strings.TrimSpace(w.Kind)
+		if kind == "" {
+			kind = strings.TrimSpace(w.WalletType)
+		}
 		if kind == "" {
 			kind = strings.TrimSpace(w.Type)
 		}

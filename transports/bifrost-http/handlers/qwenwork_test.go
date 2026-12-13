@@ -441,13 +441,13 @@ func TestQwenWorkEndToEndRoutesAndIntegrations(t *testing.T) {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":3600}`, initialTok, refreshSecret)
+			fmt.Fprintf(w, `{"token":%q,"refresh_token":%q,"expires_at":"2027-01-01T00:00:00Z","code_challenge_method":"S256"}`, initialTok, refreshSecret)
 		case "/api/v1/deviceToken/refresh":
 			refreshCalls.Add(1)
 			time.Sleep(30 * time.Millisecond)
-			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":"ory_rt_handler_secret_2","expires_in":7200}`, refreshedTok)
+			fmt.Fprintf(w, `{"device_token":%q,"refresh_token":"ory_rt_handler_secret_2","expires_in":7200}`, refreshedTok)
 		case "/api/v1/adapter/user/account-context":
-			fmt.Fprint(w, `{"uid":"u-e2e-1","email":"dev@example.com","plan":"Pro"}`)
+			fmt.Fprint(w, `{"code":"ok","data":{"user":{"id":"u-e2e-1","email":"dev@example.com"},"plan":{"name":"Pro"}}}`)
 		case "/api/v1/adapter/user/balance":
 			fmt.Fprint(w, `{"available":500,"used":100,"total":600}`)
 		case "/api/v1/adapter/user/wallets":

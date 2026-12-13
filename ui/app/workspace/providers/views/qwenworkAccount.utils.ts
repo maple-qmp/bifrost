@@ -281,3 +281,59 @@ export function formatWalletValidity(
 	}
 	return { label: `From ${new Date(fromMs as number).toLocaleDateString()}`, state: "active" };
 }
+
+export const DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES = 5;
+
+export interface LoginPollErrorDecision {
+	fatal: boolean;
+	message: string;
+}
+
+function extractPollErrorMessage(err: unknown): string {
+	if (typeof err === "string") return err;
+	if (err && typeof err === "object") {
+		const record = err as Record<string, unknown>;
+		if (typeof record.data === "object" && record.data !== null) {
+			const data = record.data as Record<string, unknown>;
+			if (typeof data.error === "object" && data.error !== null) {
+				const nested = data.error as Record<string, unknown>;
+				if (typeof nested.message === "string" && nested.message.trim()) return nested.message;
+			}
+			if (typeof data.message === "string" && data.message.trim()) return data.message;
+		}
+		if (typeof record.message === "string" && record.message.trim()) return record.message;
+	}
+	return "Login status check failed.";
+}
+
+export function classifyLoginPollError(
+	err: unknown,
+	consecutiveFailures: number,
+	maxFailures: number = DEFAULT_MAX_CONSECUTIVE_POLL_FAILURES,
+): LoginPollErrorDecision {
+	const message = extractPollErrorMessage(err);
+	const status =
+		err && typeof err === "object" && typeof (err as { status?: unknown }).status === "number"
+			? ((err as { status: number }).status ?? 0)
+			: 0;
+	const lower = message.toLowerCase();
+	const isSessionTerminal =
+		lower.includes("expired") ||
+		lower.includes("no matching qwenwork login session") ||
+		lower.includes("nonce mismatch") ||
+		lower.includes("challenge mismatch") ||
+		status === 401 ||
+		status === 403;
+
+	if (isSessionTerminal || consecutiveFailures >= maxFailures) {
+		return { fatal: true, message };
+	}
+	return { fatal: false, message };
+}
+
+export function formatLoginCountdown(remainingSeconds: number): string {
+	const clamped = Math.max(0, Math.floor(remainingSeconds));
+	const minutes = Math.floor(clamped / 60);
+	const seconds = clamped % 60;
+	return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
