@@ -1074,5 +1074,5 @@ func validateLocalAccountOrigin(origin string) error {
 
 // IsLocalAccountProvider identifies providers whose credentials are managed outside the key pool.
 func IsLocalAccountProvider(provider ModelProvider) bool {
-	return provider == ChatGPT || provider == CodeBuddy || provider == QwenWork
+	return provider == ChatGPT || provider == CodeBuddy || provider == QwenWork || provider == DoubaoWork
 }

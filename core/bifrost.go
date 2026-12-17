@@ -5150,7 +5150,7 @@ func (bifrost *Bifrost) createBaseProvider(providerKey schemas.ModelProvider, co
 	}
 
 	switch targetProviderKey {
-	case schemas.ChatGPT, schemas.CodeBuddy, schemas.QwenWork:
+	case schemas.ChatGPT, schemas.CodeBuddy, schemas.QwenWork, schemas.DoubaoWork:
 		return localaccount.NewProvider(targetProviderKey, config, bifrost.logger)
 	case schemas.OpenAI:
 		return openai.NewOpenAIProvider(config, bifrost.logger), nil

@@ -858,6 +858,7 @@ export interface ProviderAccountActionRequest {
 	uid?: string;
 	models?: string[];
 	wasm_path?: string;
+	cookie?: string;
 }
 
 export type ProviderAccountActionResponse = AccountStatus &
@@ -883,4 +884,17 @@ export interface AccountStatus {
 	fingerprint?: QwenWorkFingerprintStatus;
 	wallets?: QwenWorkWalletInfo[];
 	model_health?: Record<string, QwenWorkModelProbeResult>;
+	doubao_quota?: DoubaoQuotaWindow[];
+}
+
+export interface DoubaoQuotaWindow {
+	name: string;
+	used?: number;
+	total?: number;
+	remain?: number;
+	percent?: number;
+	unit?: string;
+	display?: string;
+	ends_at?: number;
+	note?: string;
 }

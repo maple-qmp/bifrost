@@ -39,6 +39,9 @@ func (m *Manager) StartLogin() (*LoginStart, error) {
 	if m.kind == schemas.QwenWork {
 		return m.StartQwenWorkLogin("")
 	}
+	if m.kind == schemas.DoubaoWork {
+		return m.StartDoubaoWorkLogin(context.Background())
+	}
 	if m.kind != schemas.ChatGPT {
 		return nil, errors.New("CodeBuddy uses desktop sign-in")
 	}

@@ -447,8 +447,11 @@ func (m *Manager) RefreshCredits(ctx context.Context) (*CreditQuota, error) {
 	if m.kind == schemas.QwenWork {
 		return m.RefreshQwenWorkCredits(ctx)
 	}
+	if m.kind == schemas.DoubaoWork {
+		return m.RefreshDoubaoWorkCredits(ctx)
+	}
 	if m.kind != schemas.CodeBuddy {
-		return nil, errors.New("credits are only supported for CodeBuddy and QwenWork accounts")
+		return nil, errors.New("credits are only supported for CodeBuddy, QwenWork and Doubao Work accounts")
 	}
 	m.billingMu.Lock()
 	defer m.billingMu.Unlock()
@@ -560,6 +563,11 @@ func (m *Manager) checkinStatusLocked(now time.Time) *CheckinStatus {
 func (m *Manager) Checkin(ctx context.Context) (*CheckinStatus, error) {
 	if m.kind == schemas.QwenWork {
 		return m.ClaimQwenWorkDaily(ctx)
+	}
+	if m.kind == schemas.DoubaoWork {
+		// Read-only: claiming via the web endpoint is rejected upstream and
+		// the failed write consumes the day's reward. Never claim here.
+		return m.DoubaoWorkCheckinStatus(ctx)
 	}
 	if m.kind != schemas.CodeBuddy {
 		return nil, errors.New("check-in is only supported for CodeBuddy and QwenWork accounts")

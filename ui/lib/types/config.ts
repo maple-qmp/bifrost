@@ -1165,7 +1165,7 @@ export interface LocalAccountConfig {
 }
 
 export const isLocalAccountProvider = (provider: string): boolean =>
-	provider === "chatgpt" || provider === "codebuddy" || provider === "qwenwork";
+	provider === "chatgpt" || provider === "codebuddy" || provider === "qwenwork" || provider === "doubaowork";
 
 // Client gateway telemetry forwarding. Endpoints and header values come back from
 // the API as SecretVar objects and are sent as plain strings ("env.X" for a reference).

@@ -1,4 +1,4 @@
-// Package localaccount implements locally authorized ChatGPT and CodeBuddy providers.
+// Package localaccount implements locally authorized account providers (ChatGPT, CodeBuddy, QwenWork, Doubao Work).
 package localaccount
 
 import (
@@ -58,6 +58,7 @@ type AccountStatus struct {
 	Fingerprint    *QwenWorkFingerprintStatus          `json:"fingerprint,omitempty"`
 	Wallets        []QwenWorkWalletInfo                `json:"wallets,omitempty"`
 	ModelHealth    map[string]QwenWorkModelProbeResult `json:"model_health,omitempty"`
+	DoubaoQuota    []DoubaoQuotaWindow                 `json:"doubao_quota,omitempty"`
 }
 
 // QwenWorkFingerprintStatus summarizes the derived device fingerprint without exposing raw full machine IDs.
@@ -174,6 +175,8 @@ type Manager struct {
 	qwenWallets         []QwenWorkWalletInfo
 	qwenModelHealth     map[string]QwenWorkModelProbeResult
 	qwenCheckin         *CheckinStatus
+	doubaoBaseOverride  string
+	doubaoState         *doubaoState
 }
 
 func newManager(kind schemas.ModelProvider, cfg schemas.LocalAccountConfig, hc *http.Client) (*Manager, error) {
@@ -198,6 +201,9 @@ func newManager(kind schemas.ModelProvider, cfg schemas.LocalAccountConfig, hc *
 	}
 	if kind == schemas.QwenWork && path == "" {
 		path = filepath.Join(root, "qwenwork.json")
+	}
+	if kind == schemas.DoubaoWork && path == "" {
+		path = filepath.Join(root, "doubaowork.json")
 	}
 	m := &Manager{
 		kind:          kind,
@@ -305,6 +311,15 @@ func (m *Manager) authorize(ctx context.Context) (*session, error) {
 			err = qErr
 		} else {
 			s = snap.toSession()
+		}
+	case schemas.DoubaoWork:
+		m.mu.Unlock()
+		snap, dErr := m.doubaoReady(ctx, false)
+		m.mu.Lock()
+		if dErr != nil {
+			err = dErr
+		} else {
+			s = &session{uid: snap.uid, identity: doubaoIdentityHash(snap.uid), expires: time.Now().Add(10 * time.Minute).UnixMilli(), origin: doubaoWorkOrigin}
 		}
 	default:
 		s, err = m.codeBuddy(ctx)
@@ -698,6 +713,13 @@ func (m *Manager) Status() AccountStatus {
 	if m.kind == schemas.QwenWork {
 		return m.qwenWorkStatusLocked()
 	}
+	if m.kind == schemas.DoubaoWork {
+		disabled, credits := m.disabled, m.credits
+		m.mu.Unlock()
+		status := m.doubaoStatus(disabled, credits)
+		m.mu.Lock()
+		return status
+	}
 	status := m.status
 	if m.disabled {
 		// A disconnected account can still have an active reauthorization session.
@@ -739,6 +761,14 @@ func (m *Manager) Detect(ctx context.Context) error {
 	m.current = nil
 	m.qwenCred = nil
 	m.mu.Unlock()
+	if m.kind == schemas.DoubaoWork {
+		st := m.doubao()
+		st.mu.Lock()
+		st.readyAt = time.Time{}
+		st.catalog = nil
+		st.catalogOrder = nil
+		st.mu.Unlock()
+	}
 	if _, err := m.authorize(ctx); err != nil {
 		return err
 	}
@@ -776,7 +806,21 @@ func (m *Manager) Disconnect() error {
 		m.login.cancel()
 		m.login = nil
 	}
-	if m.kind == schemas.ChatGPT || m.kind == schemas.QwenWork {
+	if m.kind == schemas.DoubaoWork && m.doubaoState != nil {
+		st := m.doubaoState
+		st.mu.Lock()
+		st.cred = nil
+		st.bot = ""
+		st.uid = ""
+		st.readyAt = time.Time{}
+		st.catalog = nil
+		st.catalogOrder = nil
+		st.quotaWindows = nil
+		st.checkin = nil
+		st.challengeUntil = time.Time{}
+		st.mu.Unlock()
+	}
+	if m.kind == schemas.ChatGPT || m.kind == schemas.QwenWork || m.kind == schemas.DoubaoWork {
 		if m.path != "" {
 			if err := os.Remove(m.path); err != nil && !os.IsNotExist(err) {
 				return err

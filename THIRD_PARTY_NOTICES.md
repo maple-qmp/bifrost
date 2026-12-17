@@ -17,6 +17,21 @@ Copyright (c) 2016 Andrey Nering
 
 Full license text is preserved in the file's header comment.
 
+### `core/providers/localaccount/doubaowork_*.go`
+
+The Doubao Work provider's upstream protocol (login, model menu, inference
+event stream, quota, image upload) was implemented from the protocol
+behavior documented by two MIT-licensed reference implementations:
+[miaocell/magpie-doubao-work-auth](https://github.com/miaocell/magpie-doubao-work-auth)
+and [yyydsz/doubao2api](https://github.com/yyydsz/doubao2api). No source code
+was copied verbatim; attribution is recorded here and in the file headers.
+
+```
+MIT License
+Copyright (c) 2026 Doubao Work Magpie plugin contributors
+Copyright (c) 2026 yyydsz
+```
+
 ## MPL-2.0 components — Go (compiled into the binary)
 
 ### `github.com/cyphar/filepath-securejoin`

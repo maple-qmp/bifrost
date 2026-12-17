@@ -503,6 +503,29 @@ export const ProviderIcons = {
 			</svg>
 		);
 	},
+	doubaowork: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+				aria-label="Doubao Work"
+			>
+				<title>Doubao Work</title>
+				<path
+					d="M12 3.5C8 3.5 4.8 7 4.8 11.2c0 2.9 1.6 5.4 4 6.9-.4 1-.4 1.9.1 2.4.5.6 1.6.5 2.6-.1.2 0 .3 0 .5 0 4 0 7.2-3.5 7.2-7.7C19.2 8.5 16 5 12 5Z"
+					stroke="currentColor"
+					strokeWidth="2"
+					strokeLinejoin="round"
+				/>
+				<path d="M8.8 10.2c.8-.9 2-1.4 3.2-1.4 1.6 0 3 .8 3.7 2.1" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+			</svg>
+		);
+	},
 	"opencode-go": ({ size = "md", className = "" }: IconProps) => {
 		const resolvedSize = resolveSize(size);
 

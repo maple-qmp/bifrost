@@ -73,7 +73,11 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		}
 		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		result, err = manager.PollQwenWorkLogin(authCtx, payload.SessionID)
+		if p.GetProviderKey() == schemas.DoubaoWork {
+			result, err = manager.PollDoubaoWorkLogin(authCtx, payload.SessionID)
+		} else {
+			result, err = manager.PollQwenWorkLogin(authCtx, payload.SessionID)
+		}
 	case strings.HasSuffix(path, "/login"):
 		if p.GetProviderKey() == schemas.QwenWork {
 			var payload struct {
@@ -86,19 +90,33 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 				}
 			}
 			result, err = manager.StartQwenWorkLogin(payload.Origin)
+		} else if p.GetProviderKey() == schemas.DoubaoWork {
+			authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			result, err = manager.StartDoubaoWorkLogin(authCtx)
 		} else {
 			result, err = manager.StartLogin()
 		}
 	case strings.HasSuffix(path, "/import"):
-		var payload localaccount.QwenWorkImportRequest
-		if len(ctx.PostBody()) > 32768 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
-			SendError(ctx, fasthttp.StatusBadRequest, "Invalid token import payload")
-			return
-		}
 		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		result, err = manager.ImportQwenWorkToken(authCtx, payload)
-		payload = localaccount.QwenWorkImportRequest{}
+		if p.GetProviderKey() == schemas.DoubaoWork {
+			var payload localaccount.DoubaoWorkImportRequest
+			if len(ctx.PostBody()) > 65536 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
+				SendError(ctx, fasthttp.StatusBadRequest, "Invalid cookie import payload")
+				return
+			}
+			result, err = manager.ImportDoubaoWorkCookie(authCtx, payload)
+			payload = localaccount.DoubaoWorkImportRequest{}
+		} else {
+			var payload localaccount.QwenWorkImportRequest
+			if len(ctx.PostBody()) > 32768 || sonic.Unmarshal(ctx.PostBody(), &payload) != nil {
+				SendError(ctx, fasthttp.StatusBadRequest, "Invalid token import payload")
+				return
+			}
+			result, err = manager.ImportQwenWorkToken(authCtx, payload)
+			payload = localaccount.QwenWorkImportRequest{}
+		}
 		p.InvalidateModels()
 	case strings.HasSuffix(path, "/callback"):
 		var payload struct {
@@ -134,9 +152,17 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		}
 		probeCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
+		if p.GetProviderKey() != schemas.QwenWork {
+			SendError(ctx, fasthttp.StatusBadRequest, "Model probing is only supported for QwenWork accounts")
+			return
+		}
 		result, err = p.ProbeQwenWorkModels(probeCtx, payload.Models)
 		p.InvalidateModels()
 	case strings.HasSuffix(path, "/fingerprint/rotate"):
+		if p.GetProviderKey() != schemas.QwenWork {
+			SendError(ctx, fasthttp.StatusBadRequest, "Fingerprint rotation is only supported for QwenWork accounts")
+			return
+		}
 		result, err = manager.RotateQwenWorkFingerprint()
 	case strings.HasSuffix(path, "/wasm/check"):
 		var payload struct {
@@ -150,12 +176,16 @@ func (h *ProviderHandler) providerAccount(ctx *fasthttp.RequestCtx) {
 		}
 		checkCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if p.GetProviderKey() != schemas.QwenWork {
+			SendError(ctx, fasthttp.StatusBadRequest, "Wasm check is only supported for QwenWork accounts")
+			return
+		}
 		result, err = manager.CheckQwenWorkWasm(checkCtx, payload.WasmPath)
 	default:
 		authCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		err = manager.Detect(authCtx)
-		if err == nil && (p.GetProviderKey() == schemas.CodeBuddy || p.GetProviderKey() == schemas.QwenWork) {
+		if err == nil && (p.GetProviderKey() == schemas.CodeBuddy || p.GetProviderKey() == schemas.QwenWork || p.GetProviderKey() == schemas.DoubaoWork) {
 			_, _ = manager.RefreshCredits(authCtx)
 		}
 		p.InvalidateModels()

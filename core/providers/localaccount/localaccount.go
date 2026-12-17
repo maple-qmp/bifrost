@@ -66,6 +66,8 @@ func NewProvider(kind schemas.ModelProvider, cfg *schemas.ProviderConfig, logger
 			n.BaseURL = resource
 		case schemas.QwenWork:
 			n.BaseURL = resolveQwenWorkOrigin(ac.Origin)
+		case schemas.DoubaoWork:
+			n.BaseURL = doubaoWorkOrigin
 		default:
 			n.BaseURL = buddyBase
 		}
@@ -73,6 +75,9 @@ func NewProvider(kind schemas.ModelProvider, cfg *schemas.ProviderConfig, logger
 	n.BaseURL = strings.TrimRight(n.BaseURL, "/")
 	if customBaseURL && kind == schemas.CodeBuddy {
 		manager.billingBaseOverride = strings.TrimSuffix(n.BaseURL, "/v2")
+	}
+	if kind == schemas.DoubaoWork && customBaseURL {
+		manager.doubaoBaseOverride = n.BaseURL
 	}
 	if kind == schemas.QwenWork {
 		if customBaseURL {
@@ -201,6 +206,9 @@ func (p *Provider) fetchModelsResponse(ctx *schemas.BifrostContext, endpoint str
 func (p *Provider) ListModels(ctx *schemas.BifrostContext, _ []schemas.Key, request *schemas.BifrostListModelsRequest) (*schemas.BifrostListModelsResponse, *schemas.BifrostError) {
 	if p.kind == schemas.QwenWork {
 		return p.qwenListModels(ctx)
+	}
+	if p.kind == schemas.DoubaoWork {
+		return p.doubaoListModels(ctx)
 	}
 	s, err := p.account.authorize(ctx)
 	if err != nil {
@@ -471,6 +479,9 @@ func (p *Provider) ChatCompletionStream(ctx *schemas.BifrostContext, hook schema
 	if p.kind == schemas.QwenWork {
 		return p.qwenChatStream(ctx, hook, final, r)
 	}
+	if p.kind == schemas.DoubaoWork {
+		return p.doubaoChatStream(ctx, hook, final, r)
+	}
 	if r.Params != nil && len(r.Params.Tools) > 0 {
 		hook, final = p.chatToolIndexHooks(hook, final)
 	}
@@ -558,6 +569,9 @@ func (p *Provider) ResponsesStream(ctx *schemas.BifrostContext, hook schemas.Pos
 	if p.kind == schemas.QwenWork {
 		return p.qwenChatStream(ctx, hook, final, r.ToChatRequest())
 	}
+	if p.kind == schemas.DoubaoWork {
+		return p.doubaoChatStream(ctx, hook, final, r.ToChatRequest())
+	}
 	return p.chatStream(ctx, hook, final, r.ToChatRequest())
 }
 
@@ -575,6 +589,8 @@ func (p *Provider) ChatCompletion(ctx *schemas.BifrostContext, _ schemas.Key, r 
 	var e *schemas.BifrostError
 	if p.kind == schemas.QwenWork {
 		ch, e = p.qwenChatStream(child, identityHook, nil, r)
+	} else if p.kind == schemas.DoubaoWork {
+		ch, e = p.doubaoChatStream(child, identityHook, nil, r)
 	} else {
 		ch, e = p.chatStream(child, identityHook, nil, r)
 	}
@@ -610,7 +626,7 @@ func collectorID(ctx *schemas.BifrostContext) string {
 }
 
 func (p *Provider) Responses(ctx *schemas.BifrostContext, _ schemas.Key, r *schemas.BifrostResponsesRequest) (*schemas.BifrostResponsesResponse, *schemas.BifrostError) {
-	if p.kind == schemas.CodeBuddy || p.kind == schemas.QwenWork {
+	if p.kind == schemas.CodeBuddy || p.kind == schemas.QwenWork || p.kind == schemas.DoubaoWork {
 		out, e := p.ChatCompletion(ctx, schemas.Key{}, r.ToChatRequest())
 		if e != nil {
 			return nil, e

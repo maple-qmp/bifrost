@@ -44,6 +44,7 @@ lockedmap	core/providers/elevenlabs	speechSession.headers	core: OSS core cannot 
 syncmap	core/providers/huggingface	HuggingFaceProvider.modelProviderMappingCache	core: OSS core cannot import livestore
 lockedmap	core/providers/localaccount	Manager.qwenModelHealth	core: OSS core cannot import livestore
 lockedmap	core/providers/localaccount	QwenWorkCooldownTracker.entries	core: OSS core cannot import livestore
+lockedmap	core/providers/localaccount	doubaoState.catalog	core: OSS core cannot import livestore; single-account model catalog cache
 lockedmap	core/providers/utils	chatCustomToolStreamRestorer.calls	core: OSS core cannot import livestore; one streamed response's working state
 lockedmap	core/providers/utils	chatCustomToolStreamRestorer.names	core: OSS core cannot import livestore; one streamed response's working state
 lockedmap	core/providers/utils	customToolStreamRestorer.calls	core: OSS core cannot import livestore

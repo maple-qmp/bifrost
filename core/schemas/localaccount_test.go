@@ -16,8 +16,10 @@ func (testCredentialCipher) Decrypt(ciphertext string) (string, error) { return 
 func TestLocalAccountQwenWorkSchemaAndProvider(t *testing.T) {
 	require.Equal(t, ModelProvider("qwenwork"), QwenWork)
 	require.True(t, slices.Contains(StandardProviders, QwenWork))
+	require.Equal(t, ModelProvider("doubaowork"), DoubaoWork)
+	require.True(t, slices.Contains(StandardProviders, DoubaoWork))
 
-	for _, provider := range []ModelProvider{ChatGPT, CodeBuddy, QwenWork} {
+	for _, provider := range []ModelProvider{ChatGPT, CodeBuddy, QwenWork, DoubaoWork} {
 		require.True(t, IsLocalAccountProvider(provider), "expected %s to be a local account provider", provider)
 	}
 	require.False(t, IsLocalAccountProvider(OpenAI))

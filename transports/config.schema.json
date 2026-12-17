@@ -965,6 +965,7 @@
         "chatgpt": { "$ref": "#/$defs/provider_with_local_account" },
         "codebuddy": { "$ref": "#/$defs/provider_with_local_account" },
         "qwenwork": { "$ref": "#/$defs/provider_with_local_account" },
+        "doubaowork": { "$ref": "#/$defs/provider_with_local_account" },
         "openai": {
           "$ref": "#/$defs/provider"
         },

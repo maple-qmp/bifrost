@@ -87,6 +87,7 @@ const (
 	ChatGPT       ModelProvider = "chatgpt"
 	CodeBuddy     ModelProvider = "codebuddy"
 	QwenWork      ModelProvider = "qwenwork"
+	DoubaoWork    ModelProvider = "doubaowork"
 	GithubCopilot ModelProvider = "github-copilot"
 	Databricks    ModelProvider = "databricks"
 	Cloudflare    ModelProvider = "cloudflare"
@@ -147,6 +148,7 @@ var StandardProviders = []ModelProvider{
 	ChatGPT,
 	CodeBuddy,
 	QwenWork,
+	DoubaoWork,
 	GithubCopilot,
 	Databricks,
 	Cloudflare,
