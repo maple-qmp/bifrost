@@ -60,6 +60,21 @@ describe("ProviderIcons.codebuddy", () => {
 	});
 });
 
+describe("ProviderIcons.doubaowork", () => {
+	it("resolves doubaowork to its own icon key", () => {
+		expect(resolveProviderIconKey("doubaowork")).toBe("doubaowork");
+	});
+
+	it("renders a 24x24 SVG mark without inline dimension styles", () => {
+		const markup = renderToStaticMarkup(createElement(ProviderIcons.doubaowork, { size: "sm", className: "h-4 w-4 shrink-0" }));
+		expect(markup.startsWith("<svg")).toBe(true);
+		expect(markup).toContain('viewBox="0 0 24 24"');
+		expect(markup).toContain('aria-label="Doubao Work"');
+		expect(markup).toContain("<title>Doubao Work</title>");
+		expect(markup).not.toMatch(/style="/);
+	});
+});
+
 describe("ProviderIcons.qwenwork", () => {
 	it("resolves qwenwork to its own icon key", () => {
 		expect(resolveProviderIconKey("qwenwork")).toBe("qwenwork");

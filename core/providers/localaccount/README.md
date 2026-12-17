@@ -69,6 +69,8 @@ To reproduce:
 go test ./core ./core/providers/localaccount -run '^$' -bench BenchmarkLocalAccount -benchmem -count=3
 ```
 
+Doubao Work (`doubaowork`) rides the web client's own protocol with the user's login session (QR scan or cookie import; credential in `accounts/doubaowork.json`, encrypted at rest when a cipher is configured). Only `doubaowork` requests pay its costs; other providers pay one extra `kind` comparison in existing dispatch switches. Measured 2026-12-18 (linux/amd64, `-benchtime 100x`): `BenchmarkDoubaoPreparePrompt` 2824 ns/op, 1613 B/op, 4 allocs/op; `BenchmarkDoubaoSSEParse` 55313 ns/op, 45258 B/op, 241 allocs/op. Retained state is the single-account session plus a 60s model-catalog cache in `doubaoState`; stream buffers live in the request goroutine. Requests are serialized per account, never auto-retried, and each runs in a temporary upstream conversation that is deleted when the request ends. Verification is offline against a mock upstream (`doubaowork_test.go`, fake credentials); real-account validation is still pending.
+
 ## Retained memory and lifetime
 
 - Each configured provider owns one current session. Tokens and desktop credential documents are read with a 1 MiB file/response cap. Desktop-file changes are checked at most once every five seconds on the request path; reconnect forces a fresh read.
