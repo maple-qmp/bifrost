@@ -152,3 +152,37 @@ func TestModelRetrieve(t *testing.T) {
 	require.NotNil(t, bifrostErr)
 	assert.Equal(t, schemas.Ptr(http.StatusBadRequest), bifrostErr.StatusCode)
 }
+
+func TestToGeminiListModelsResponse_DeduplicateAndMergeFields(t *testing.T) {
+	resp := &schemas.BifrostListModelsResponse{
+		Data: []schemas.Model{
+			{ID: "codebuddy/deepseek-flash"},
+			{
+				ID:                  "deepseek/deepseek-flash",
+				NormalizedName:      schemas.Ptr("DeepSeek Flash"),
+				ContextLength:       schemas.Ptr(1048576),
+				MaxOutputTokens:     schemas.Ptr(393216),
+				Reasoning:           &schemas.ModelReasoning{DefaultEnabled: schemas.Ptr(true)},
+				SupportedParameters: []string{"tools"},
+			},
+			{
+				ID:              "qwenwork/deepseek-flash",
+				Name:            schemas.Ptr("DeepSeek-V4.1-Flash"),
+				Description:     schemas.Ptr("视觉推理"),
+				MaxInputTokens:  schemas.Ptr(1000000),
+				MaxOutputTokens: schemas.Ptr(32000),
+			},
+		},
+	}
+
+	converted := ToGeminiListModelsResponse(resp)
+	require.Len(t, converted.Models, 1)
+	m := converted.Models[0]
+	assert.Equal(t, "models/deepseek-flash", m.Name)
+	assert.Equal(t, "DeepSeek Flash", m.DisplayName)
+	assert.Equal(t, "视觉推理", m.Description)
+	assert.Equal(t, 1048576, m.InputTokenLimit)
+	assert.Equal(t, 393216, m.OutputTokenLimit)
+	assert.True(t, m.Thinking)
+	assert.Equal(t, []string{"generateContent"}, m.SupportedGenerationMethods)
+}

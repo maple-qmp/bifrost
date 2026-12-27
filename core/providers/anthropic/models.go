@@ -51,10 +51,12 @@ func (response *AnthropicListModelsResponse) ToBifrostListModelsResponse(provide
 				ID:              string(providerKey) + "/" + result.ResolvedID,
 				Name:            schemas.Ptr(model.DisplayName),
 				Description:     description,
-				Created:         schemas.Ptr(model.CreatedAt.Unix()),
 				MaxInputTokens:  model.MaxInputTokens,
 				MaxOutputTokens: model.MaxTokens,
 				ProviderExtra:   model.Capabilities,
+			}
+			if !model.CreatedAt.IsZero() {
+				entry.Created = schemas.Ptr(model.CreatedAt.Unix())
 			}
 			if result.AliasValue != "" {
 				entry.Alias = schemas.Ptr(result.AliasValue)
@@ -96,6 +98,10 @@ func ToAnthropicListModelsResponse(response *schemas.BifrostListModelsResponse) 
 		_, modelID := schemas.ParseModelString(model.ID, schemas.Anthropic)
 		displayName, nameRank := listModelDisplayName(&model, modelID)
 		description, descRank := listModelDescription(&model)
+		maxInput := model.MaxInputTokens
+		if maxInput == nil {
+			maxInput = model.ContextLength
+		}
 		if i, ok := indexByID[modelID]; ok {
 			existing := &anthropicResponse.Data[i]
 			if nameRank > nameRanks[i] {
@@ -106,6 +112,18 @@ func ToAnthropicListModelsResponse(response *schemas.BifrostListModelsResponse) 
 				existing.Description = description
 				descRanks[i] = descRank
 			}
+			if existing.MaxInputTokens == nil && maxInput != nil {
+				existing.MaxInputTokens = maxInput
+			}
+			if existing.MaxTokens == nil && model.MaxOutputTokens != nil {
+				existing.MaxTokens = model.MaxOutputTokens
+			}
+			if existing.CreatedAt.IsZero() && model.Created != nil {
+				existing.CreatedAt = time.Unix(*model.Created, 0).UTC()
+			}
+			if len(existing.Capabilities) == 0 && len(model.ProviderExtra) > 0 {
+				existing.Capabilities = model.ProviderExtra
+			}
 			continue
 		}
 		anthropicModel := AnthropicModel{
@@ -113,12 +131,12 @@ func ToAnthropicListModelsResponse(response *schemas.BifrostListModelsResponse) 
 			Type:           "model",
 			DisplayName:    displayName,
 			Description:    description,
-			MaxInputTokens: model.MaxInputTokens,
+			MaxInputTokens: maxInput,
 			MaxTokens:      model.MaxOutputTokens,
 			Capabilities:   model.ProviderExtra,
 		}
 		if model.Created != nil {
-			anthropicModel.CreatedAt = time.Unix(*model.Created, 0)
+			anthropicModel.CreatedAt = time.Unix(*model.Created, 0).UTC()
 		}
 		indexByID[modelID] = len(anthropicResponse.Data)
 		nameRanks = append(nameRanks, nameRank)
@@ -195,16 +213,19 @@ func (model *AnthropicModel) ToBifrostModelRetrieveResponse(providerKey schemas.
 		return nil
 	}
 
+	m := schemas.Model{
+		ID:              string(providerKey) + "/" + model.ID,
+		Name:            schemas.Ptr(model.DisplayName),
+		Description:     nonEmptyPtr(model.Description),
+		MaxInputTokens:  model.MaxInputTokens,
+		MaxOutputTokens: model.MaxTokens,
+		ProviderExtra:   model.Capabilities,
+	}
+	if !model.CreatedAt.IsZero() {
+		m.Created = schemas.Ptr(model.CreatedAt.Unix())
+	}
 	return &schemas.BifrostModelRetrieveResponse{
-		Model: schemas.Model{
-			ID:              string(providerKey) + "/" + model.ID,
-			Name:            schemas.Ptr(model.DisplayName),
-			Description:     nonEmptyPtr(model.Description),
-			Created:         schemas.Ptr(model.CreatedAt.Unix()),
-			MaxInputTokens:  model.MaxInputTokens,
-			MaxOutputTokens: model.MaxTokens,
-			ProviderExtra:   model.Capabilities,
-		},
+		Model: m,
 	}
 }
 

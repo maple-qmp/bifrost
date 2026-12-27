@@ -39,9 +39,30 @@ const (
 	tableParamsUpstream     = "model_catalog_datasheet_params_upstream"
 	tableUpstreamRows       = "model_catalog_datasheet_upstream_rows"
 	tableParamsSheet        = "model_catalog_datasheet_params_sheet"
-	tableModelKeys          = "model_catalog_datasheet_model_keys"
-	tableFamilyKeys         = "model_catalog_datasheet_family_keys"
+	tableModelKeys            = "model_catalog_datasheet_model_keys"
+	tableFamilyKeys           = "model_catalog_datasheet_family_keys"
+	tableListCaps             = "model_catalog_datasheet_list_caps"
+	tableCanonicalChatCaps    = "model_catalog_datasheet_canonical_chat_caps"
+	tableCanonicalChatPricing = "model_catalog_datasheet_canonical_chat_pricing"
 )
+
+// ListCapabilities holds the subset of model-parameters metadata surfaced on
+// model-listing endpoints without reading the database on each listing call.
+type ListCapabilities struct {
+	Provider          string
+	Mode              string
+	MaxInputTokens    *int
+	MaxOutputTokens   *int
+	SupportsVision    *bool
+	InputModalities   []string
+	OutputModalities  []string
+	SupportsReasoning *bool
+	ReasoningRequired *bool
+	AlwaysReasoning   *bool
+	DefaultEffort     *string
+	EffortLevels      []string
+	SupportedParams   []string
+}
 
 // newSlot creates a slot's table in live under name.
 func newSlot[V any](live *livestore.Store, name string) (slot[V], error) {
@@ -139,6 +160,15 @@ func (s *Store) createTables(live *livestore.Store) error {
 		return err
 	}
 	if s.paramsOverrideOnly, err = live.NewTable[string, struct{}](context.Background(), tableParamsOverrideOnly); err != nil {
+		return err
+	}
+	if s.listCaps, err = live.NewTable[string, ListCapabilities](context.Background(), tableListCaps); err != nil {
+		return err
+	}
+	if s.canonicalChatCaps, err = live.NewTable[string, ListCapabilities](context.Background(), tableCanonicalChatCaps); err != nil {
+		return err
+	}
+	if s.canonicalChatPricing, err = live.NewTable[string, configstoreTables.TableModelPricing](context.Background(), tableCanonicalChatPricing); err != nil {
 		return err
 	}
 	s.ignoreProviderCost, err = live.NewTable[schemas.ModelProvider, struct{}](context.Background(), tableIgnoreProviderCost)

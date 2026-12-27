@@ -1271,3 +1271,115 @@ func TestQwenWorkListModelsContextDeadlineDoesNotPolluteCache(t *testing.T) {
 	require.Len(t, fresh.Data, 1)
 	require.Equal(t, "qwenwork/deepseek-v4-pro", fresh.Data[0].ID)
 }
+
+func TestQwenWorkListModelsUnifiedOutputLimitAndEnvelope(t *testing.T) {
+	raw := `{
+		"schema_version": 2,
+		"catalog": [
+			{
+				"key": "flash",
+				"display_name": "标准",
+				"description": "办公文档类畅用，图片音视频等多模态按量计积分",
+				"max_input_tokens": 1000000
+			},
+			{
+				"key": "pro",
+				"display_name": "高级",
+				"description": "性能均衡，擅长复杂任务",
+				"max_input_tokens": 500000
+			},
+			{
+				"key": "vision-model",
+				"display_name": "Vision Model",
+				"max_input_tokens": 800000,
+				"capabilities": {
+					"max_output_tokens": 65536,
+					"is_vl": true,
+					"is_reasoning": true,
+					"reasoning_effort_levels": ["low", "high"]
+				}
+			}
+		]
+	}`
+	models, err := parseQwenWorkChatModes([]byte(raw))
+	require.NoError(t, err)
+	require.Len(t, models, 3)
+
+	// flash gets unified fallback max_output_tokens=32000, multimodal architecture (from description), reasoning, supported_parameters.
+	flash := models[0]
+	require.NotNil(t, flash.MaxOutputTokens)
+	require.Equal(t, qwenWorkMaxTokensCap, *flash.MaxOutputTokens)
+	require.NotNil(t, flash.Architecture)
+	require.Equal(t, []string{"text", "image"}, flash.Architecture.InputModalities)
+	require.Equal(t, []string{"text"}, flash.Architecture.OutputModalities)
+	require.NotNil(t, flash.Reasoning)
+	require.Equal(t, []string{"low", "medium", "high"}, flash.Reasoning.SupportedEfforts)
+	require.NotEmpty(t, flash.SupportedParameters)
+
+	// pro without vision hint gets text-only architecture.
+	pro := models[1]
+	require.NotNil(t, pro.MaxOutputTokens)
+	require.Equal(t, qwenWorkMaxTokensCap, *pro.MaxOutputTokens)
+	require.NotNil(t, pro.Architecture)
+	require.Equal(t, []string{"text"}, pro.Architecture.InputModalities)
+
+	// vision-model reads nested capabilities.
+	vm := models[2]
+	require.NotNil(t, vm.MaxOutputTokens)
+	require.Equal(t, 65536, *vm.MaxOutputTokens)
+	require.NotNil(t, vm.Architecture)
+	require.Equal(t, []string{"text", "image"}, vm.Architecture.InputModalities)
+	require.NotNil(t, vm.Reasoning)
+	require.True(t, *vm.Reasoning.DefaultEnabled)
+	require.Equal(t, []string{"low", "high"}, vm.Reasoning.SupportedEfforts)
+
+	// Inference envelope uses cached model's limits, display_name, and is_vl.
+	requestedMax := 100000
+	req := &schemas.BifrostChatRequest{
+		Provider: schemas.QwenWork,
+		Model:    "qwenwork/vision-model",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+		},
+		Params: &schemas.ChatParameters{MaxCompletionTokens: &requestedMax},
+	}
+	env, err := buildQwenWorkEnvelopeDetailWithModel(req, &vm)
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal([]byte(env.Body), &decoded))
+	params := decoded["parameters"].(map[string]any)
+	require.Equal(t, float64(65536), params["max_tokens"])
+	mc := decoded["model_config"].(map[string]any)
+	require.Equal(t, float64(800000), mc["max_input_tokens"])
+	require.Equal(t, "Vision Model", mc["display_name"])
+	require.Equal(t, true, mc["is_vl"])
+
+	// Image content block in request forces is_vl=true even for text-only cached model.
+	imgReq := &schemas.BifrostChatRequest{
+		Provider: schemas.QwenWork,
+		Model:    "qwenwork/pro",
+		Input: []schemas.ChatMessage{
+			{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{
+				ContentBlocks: []schemas.ChatContentBlock{{
+					Type:           schemas.ChatContentBlockTypeImage,
+					ImageURLStruct: &schemas.ChatInputImage{URL: "https://example.com/a.png"},
+				}},
+			}},
+		},
+	}
+	imgEnv, err := buildQwenWorkEnvelopeDetailWithModel(imgReq, &pro)
+	require.NoError(t, err)
+	var imgDecoded map[string]any
+	require.NoError(t, json.Unmarshal([]byte(imgEnv.Body), &imgDecoded))
+	require.Equal(t, true, imgDecoded["model_config"].(map[string]any)["is_vl"])
+
+	// Preset fallback has 16 current models, owned_by, and max_output_tokens.
+	presets := qwenWorkPresetModelsResponse()
+	require.Len(t, presets.Data, 16)
+	for _, m := range presets.Data {
+		require.NotNil(t, m.OwnedBy)
+		require.Equal(t, "qwenwork", *m.OwnedBy)
+		require.NotNil(t, m.MaxOutputTokens)
+		require.Equal(t, qwenWorkMaxTokensCap, *m.MaxOutputTokens)
+	}
+}

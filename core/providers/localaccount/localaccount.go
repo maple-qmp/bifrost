@@ -209,9 +209,7 @@ func (p *Provider) ListModels(ctx *schemas.BifrostContext, _ []schemas.Key, requ
 	p.modelMu.Lock()
 	defer p.modelMu.Unlock()
 	if p.models != nil && p.modelIdentity == s.identity && time.Now().Before(p.modelExpiry) {
-		copy := *p.models
-		copy.Data = append([]schemas.Model(nil), p.models.Data...)
-		return &copy, nil
+		return cloneBifrostListModelsResponse(p.models), nil
 	}
 	endpoint := p.network.BaseURL + "/models"
 	if p.kind == schemas.CodeBuddy {
@@ -233,53 +231,255 @@ func (p *Provider) ListModels(ctx *schemas.BifrostContext, _ []schemas.Key, requ
 	var body struct {
 		Data   json.RawMessage `json:"data"`
 		Models []struct {
-			Slug string `json:"slug"`
+			Slug    string `json:"slug"`
+			OwnedBy string `json:"owned_by"`
 		} `json:"models"`
 		Code int `json:"code"`
 	}
 	if sonic.Unmarshal(rawBody, &body) != nil {
 		return nil, providerUtils.NewBifrostOperationError("invalid model catalog", nil)
 	}
-	var entries []struct {
-		ID string `json:"id"`
-	}
+	var out *schemas.BifrostListModelsResponse
 	if p.kind == schemas.CodeBuddy {
 		var data struct {
-			Models []struct {
-				ID string `json:"id"`
-			} `json:"models"`
+			Models []json.RawMessage `json:"models"`
 		}
 		if body.Code != 0 || sonic.Unmarshal(body.Data, &data) != nil {
 			return nil, providerUtils.NewBifrostOperationError("invalid CodeBuddy model catalog", nil)
 		}
-		entries = data.Models
-	} else if len(body.Models) > 0 {
-		for _, m := range body.Models {
-			entries = append(entries, struct {
-				ID string `json:"id"`
-			}{m.Slug})
+		models, parseErr := parseCodeBuddyModels(data.Models)
+		if parseErr != nil {
+			return nil, parseErr
 		}
-	} else if sonic.Unmarshal(body.Data, &entries) != nil {
-		return nil, providerUtils.NewBifrostOperationError("invalid ChatGPT model catalog", nil)
-	}
-	out := &schemas.BifrostListModelsResponse{Data: make([]schemas.Model, 0, min(len(entries), 4096))}
-	seen := map[string]bool{}
-	for _, m := range entries {
-		if m.ID == "" || m.ID == "codex-auto-review" || seen[m.ID] {
-			continue
+		out = &schemas.BifrostListModelsResponse{Data: models}
+	} else {
+		var entries []struct {
+			ID      string `json:"id"`
+			OwnedBy string `json:"owned_by"`
 		}
-		if len(out.Data) >= 4096 {
-			return nil, providerUtils.NewBifrostOperationError("account model catalog exceeds 4096 entries", nil)
+		if len(body.Models) > 0 {
+			for _, m := range body.Models {
+				entries = append(entries, struct {
+					ID      string `json:"id"`
+					OwnedBy string `json:"owned_by"`
+				}{ID: m.Slug, OwnedBy: m.OwnedBy})
+			}
+		} else if sonic.Unmarshal(body.Data, &entries) != nil {
+			return nil, providerUtils.NewBifrostOperationError("invalid ChatGPT model catalog", nil)
 		}
-		seen[m.ID] = true
-		out.Data = append(out.Data, schemas.Model{ID: string(p.kind) + "/" + m.ID})
+		out = &schemas.BifrostListModelsResponse{Data: make([]schemas.Model, 0, min(len(entries), 4096))}
+		seen := map[string]bool{}
+		for _, m := range entries {
+			if m.ID == "" || m.ID == "codex-auto-review" || seen[m.ID] {
+				continue
+			}
+			if len(out.Data) >= 4096 {
+				return nil, providerUtils.NewBifrostOperationError("account model catalog exceeds 4096 entries", nil)
+			}
+			seen[m.ID] = true
+			ownedBy := strings.TrimSpace(m.OwnedBy)
+			if ownedBy == "" {
+				ownedBy = string(p.kind)
+			}
+			out.Data = append(out.Data, schemas.Model{
+				ID:      string(p.kind) + "/" + m.ID,
+				OwnedBy: schemas.Ptr(ownedBy),
+			})
+		}
 	}
 	p.models = out
 	p.modelIdentity = s.identity
 	p.modelExpiry = time.Now().Add(5 * time.Minute)
-	copy := *out
-	copy.Data = append([]schemas.Model(nil), out.Data...)
-	return &copy, nil
+	return cloneBifrostListModelsResponse(out), nil
+}
+
+func isCodeBuddyNonChatModelKind(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "image", "image_generation", "image_edit", "video", "video_generation", "audio", "tts", "asr", "speech", "transcription", "embedding", "rerank", "3d":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCodeBuddyNonChatModel(id string, item map[string]json.RawMessage) bool {
+	for _, k := range []string{"type", "mode", "model_type", "modelType", "category"} {
+		if isCodeBuddyNonChatModelKind(jsonStringValue(item[k])) {
+			return true
+		}
+	}
+	for _, k := range []string{"output_modalities", "outputModalities"} {
+		if elems, ok := parseJSONArray(item[k]); ok && len(elems) > 0 {
+			hasText := false
+			hasNonChat := false
+			for _, elem := range elems {
+				mod := strings.ToLower(jsonStringValue(elem))
+				if mod == "text" {
+					hasText = true
+				} else if isCodeBuddyNonChatModelKind(mod) {
+					hasNonChat = true
+				}
+			}
+			if hasNonChat && !hasText {
+				return true
+			}
+		}
+	}
+	lower := strings.ToLower(id)
+	if strings.Contains(lower, "-image-") || strings.HasSuffix(lower, "-image") ||
+		strings.Contains(lower, "-video-") || strings.HasSuffix(lower, "-video") ||
+		strings.Contains(lower, "text-to-image") || strings.Contains(lower, "text-to-video") ||
+		strings.Contains(lower, "image-gen") {
+		return true
+	}
+	return false
+}
+
+var codeBuddyFilteredModels = map[string]bool{
+	"default":              true,
+	"fast-model":           true,
+	"balanced-model":       true,
+	"deep-model":           true,
+	"space-bunny":          true,
+	"deepseek-v4-flash":    true,
+	"deepseek-v3-2-volc":   true,
+	"glm-4.6":              true,
+	"glm-4.6v":             true,
+	"glm-4.7":              true,
+	"glm-5.0":              true,
+	"hunyuan-2.0-thinking": true,
+	"hunyuan-chat":         true,
+	"hy4flash":             true,
+	"kimi-k2-thinking":     true,
+	"kimi-k2.5":            true,
+	"minimax-m2.5":         true,
+}
+
+func isCodeBuddyFilteredModel(id string, availableIDs map[string]bool) bool {
+	lower := strings.ToLower(id)
+	if lower == "kimi-k3-1" && (availableIDs["kimi-k3.1-pro"] || availableIDs["kimi-k3.1"]) {
+		return true
+	}
+	return codeBuddyFilteredModels[lower]
+}
+
+func parseCodeBuddyModels(rawItems []json.RawMessage) ([]schemas.Model, *schemas.BifrostError) {
+	type parsedItem struct {
+		id   string
+		item map[string]json.RawMessage
+	}
+	parsed := make([]parsedItem, 0, len(rawItems))
+	availableIDs := make(map[string]bool, len(rawItems))
+	for _, rawItem := range rawItems {
+		var item map[string]json.RawMessage
+		if json.Unmarshal(rawItem, &item) != nil || item == nil {
+			continue
+		}
+		disabled := false
+		for _, flagKey := range []string{"enable", "enabled", "is_enabled", "isEnabled"} {
+			if b, ok := jsonBoolValue(item[flagKey]); ok && !b {
+				disabled = true
+				break
+			}
+		}
+		if disabled {
+			continue
+		}
+		if status := strings.ToLower(jsonStringValue(item["status"])); status == "disabled" || status == "offline" || status == "unavailable" {
+			continue
+		}
+		id := strings.TrimPrefix(jsonFirstString(item, "id", "model_id", "modelId", "model", "key"), string(schemas.CodeBuddy)+"/")
+		if id == "" || strings.ContainsAny(id, "\r\n\x00") {
+			continue
+		}
+		parsed = append(parsed, parsedItem{id: id, item: item})
+		availableIDs[strings.ToLower(id)] = true
+	}
+
+	out := make([]schemas.Model, 0, min(len(parsed), 4096))
+	seen := make(map[string]bool, len(parsed))
+	for _, entry := range parsed {
+		id, item := entry.id, entry.item
+		if id == "codex-auto-review" || seen[id] {
+			continue
+		}
+		if isCodeBuddyNonChatModel(id, item) || isCodeBuddyFilteredModel(id, availableIDs) {
+			continue
+		}
+		if len(out) >= 4096 {
+			return nil, providerUtils.NewBifrostOperationError("account model catalog exceeds 4096 entries", nil)
+		}
+		seen[id] = true
+
+		ownedBy := jsonFirstString(item, "owned_by", "ownedBy", "vendor", "vendor_name", "provider", "provider_name")
+		if ownedBy == "" {
+			ownedBy = string(schemas.CodeBuddy)
+		}
+		name := jsonFirstString(item, "display_name", "displayName", "name")
+		if name == id {
+			name = ""
+		}
+		if name == "" && strings.EqualFold(id, "auto") {
+			name = "Auto"
+		}
+		desc := jsonFirstString(item, "description", "desc")
+
+		maxInput := firstPositiveInt(
+			int(parseFlexibleInt64(item["max_input_tokens"])),
+			int(parseFlexibleInt64(item["maxInputTokens"])),
+			int(parseFlexibleInt64(item["max_context_tokens"])),
+			int(parseFlexibleInt64(item["maxContextTokens"])),
+			int(parseFlexibleInt64(item["context_length"])),
+			int(parseFlexibleInt64(item["contextLength"])),
+			int(parseFlexibleInt64(item["context_window"])),
+			int(parseFlexibleInt64(item["contextWindow"])),
+		)
+		ctxLen := firstPositiveInt(
+			int(parseFlexibleInt64(item["context_length"])),
+			int(parseFlexibleInt64(item["contextLength"])),
+			int(parseFlexibleInt64(item["context_window"])),
+			int(parseFlexibleInt64(item["contextWindow"])),
+			int(parseFlexibleInt64(item["max_context_tokens"])),
+			int(parseFlexibleInt64(item["maxContextTokens"])),
+			maxInput,
+		)
+		maxOutput := firstPositiveInt(
+			int(parseFlexibleInt64(item["max_output_tokens"])),
+			int(parseFlexibleInt64(item["maxOutputTokens"])),
+			int(parseFlexibleInt64(item["max_completion_tokens"])),
+			int(parseFlexibleInt64(item["maxCompletionTokens"])),
+			int(parseFlexibleInt64(item["max_tokens"])),
+			int(parseFlexibleInt64(item["maxTokens"])),
+		)
+
+		model := schemas.Model{
+			ID:      string(schemas.CodeBuddy) + "/" + id,
+			OwnedBy: schemas.Ptr(ownedBy),
+		}
+		if name != "" {
+			model.Name = schemas.Ptr(name)
+		}
+		if desc != "" {
+			model.Description = schemas.Ptr(desc)
+		}
+		if ctxLen > 0 {
+			model.ContextLength = schemas.Ptr(ctxLen)
+		}
+		if maxInput > 0 {
+			model.MaxInputTokens = schemas.Ptr(maxInput)
+		}
+		if maxOutput > 0 {
+			model.MaxOutputTokens = schemas.Ptr(maxOutput)
+		}
+		if arch := parseModelArchitectureHint(item); arch != nil {
+			model.Architecture = arch
+		}
+		if reasoning := parseModelReasoningHint(item); reasoning != nil {
+			model.Reasoning = reasoning
+		}
+		out = append(out, model)
+	}
+	return out, nil
 }
 
 func (p *Provider) apiError(resp *fasthttp.Response) *schemas.BifrostError {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,21 +39,35 @@ const (
 )
 
 var qwenWorkPresetModels = []string{
-	"qwork-auto",
-	"qwork-lite",
-	"qwork-advanced",
-	"qwork-ultimate",
 	"flash",
 	"pro",
-	"flagship",
-	"economy",
-	"qmodel_latest",
-	"q35model_preview",
-	"qwen3.6-plus",
-	"qwen3.7-plus",
-	"qwen3.7-max",
-	"qwen3.8-max",
-	"safety",
+	"qwen4-max",
+	"qwen3.8-max-preview",
+	"qwen3.8-flash",
+	"deepseek-flash",
+	"deepseek-v4-pro",
+	"glm-5.4",
+	"glm-5.3",
+	"glm-5.3-flash",
+	"kimi-k3.1-pro",
+	"kimi-k3.2-flash",
+	"ling-3.1-flash",
+	"minimax-m4",
+	"minimax-m3.1-flash",
+	"step-5",
+}
+
+var qwenWorkSupportedParameters = []string{
+	"max_tokens",
+	"temperature",
+	"top_p",
+	"stop",
+	"seed",
+	"tools",
+	"tool_choice",
+	"parallel_tool_calls",
+	"response_format",
+	"reasoning",
 }
 
 func stripQwenWorkModelPrefix(model string) string {
@@ -66,7 +81,9 @@ func qwenWorkPresetModelsResponse() *schemas.BifrostListModelsResponse {
 	}
 	for _, id := range qwenWorkPresetModels {
 		out.Data = append(out.Data, schemas.Model{
-			ID: string(schemas.QwenWork) + "/" + id,
+			ID:              string(schemas.QwenWork) + "/" + id,
+			OwnedBy:         schemas.Ptr(string(schemas.QwenWork)),
+			MaxOutputTokens: schemas.Ptr(qwenWorkMaxTokensCap),
 		})
 	}
 	return out
@@ -88,6 +105,81 @@ func cloneIntPtr(p *int) *int {
 	return &v
 }
 
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneModel(m schemas.Model) schemas.Model {
+	m.CanonicalSlug = cloneStringPtr(m.CanonicalSlug)
+	m.Name = cloneStringPtr(m.Name)
+	m.NormalizedName = cloneStringPtr(m.NormalizedName)
+	m.Alias = cloneStringPtr(m.Alias)
+	m.ShutdownDate = cloneStringPtr(m.ShutdownDate)
+	m.Description = cloneStringPtr(m.Description)
+	m.OwnedBy = cloneStringPtr(m.OwnedBy)
+	m.HuggingFaceID = cloneStringPtr(m.HuggingFaceID)
+	m.ContextLength = cloneIntPtr(m.ContextLength)
+	m.MaxInputTokens = cloneIntPtr(m.MaxInputTokens)
+	m.MaxOutputTokens = cloneIntPtr(m.MaxOutputTokens)
+	if m.Created != nil {
+		v := *m.Created
+		m.Created = &v
+	}
+	if m.Architecture != nil {
+		arch := *m.Architecture
+		arch.Modality = cloneStringPtr(arch.Modality)
+		arch.Tokenizer = cloneStringPtr(arch.Tokenizer)
+		arch.InstructType = cloneStringPtr(arch.InstructType)
+		if arch.InputModalities != nil {
+			arch.InputModalities = append([]string(nil), arch.InputModalities...)
+		}
+		if arch.OutputModalities != nil {
+			arch.OutputModalities = append([]string(nil), arch.OutputModalities...)
+		}
+		m.Architecture = &arch
+	}
+	if m.Reasoning != nil {
+		r := *m.Reasoning
+		r.Mandatory = cloneBoolPtr(r.Mandatory)
+		r.DefaultEnabled = cloneBoolPtr(r.DefaultEnabled)
+		r.DefaultEffort = cloneStringPtr(r.DefaultEffort)
+		if r.SupportedEfforts != nil {
+			r.SupportedEfforts = append([]string(nil), r.SupportedEfforts...)
+		}
+		m.Reasoning = &r
+	}
+	if m.Pricing != nil {
+		pr := *m.Pricing
+		pr.Prompt = cloneStringPtr(pr.Prompt)
+		pr.Completion = cloneStringPtr(pr.Completion)
+		pr.Request = cloneStringPtr(pr.Request)
+		pr.Image = cloneStringPtr(pr.Image)
+		pr.WebSearch = cloneStringPtr(pr.WebSearch)
+		pr.InternalReasoning = cloneStringPtr(pr.InternalReasoning)
+		pr.InputCacheRead = cloneStringPtr(pr.InputCacheRead)
+		pr.InputCacheWrite = cloneStringPtr(pr.InputCacheWrite)
+		m.Pricing = &pr
+	}
+	if m.SupportedParameters != nil {
+		m.SupportedParameters = append([]string(nil), m.SupportedParameters...)
+	}
+	if m.SupportedMethods != nil {
+		m.SupportedMethods = append([]string(nil), m.SupportedMethods...)
+	}
+	if m.AdditionalAttributes != nil {
+		attrs := make(map[string]string, len(m.AdditionalAttributes))
+		for k, v := range m.AdditionalAttributes {
+			attrs[k] = v
+		}
+		m.AdditionalAttributes = attrs
+	}
+	return m
+}
+
 func cloneBifrostListModelsResponse(src *schemas.BifrostListModelsResponse) *schemas.BifrostListModelsResponse {
 	if src == nil {
 		return nil
@@ -96,35 +188,7 @@ func cloneBifrostListModelsResponse(src *schemas.BifrostListModelsResponse) *sch
 	if src.Data != nil {
 		cp.Data = make([]schemas.Model, len(src.Data))
 		for i, m := range src.Data {
-			m.CanonicalSlug = cloneStringPtr(m.CanonicalSlug)
-			m.Name = cloneStringPtr(m.Name)
-			m.NormalizedName = cloneStringPtr(m.NormalizedName)
-			m.Alias = cloneStringPtr(m.Alias)
-			m.ShutdownDate = cloneStringPtr(m.ShutdownDate)
-			m.Description = cloneStringPtr(m.Description)
-			m.OwnedBy = cloneStringPtr(m.OwnedBy)
-			m.HuggingFaceID = cloneStringPtr(m.HuggingFaceID)
-			m.ContextLength = cloneIntPtr(m.ContextLength)
-			m.MaxInputTokens = cloneIntPtr(m.MaxInputTokens)
-			m.MaxOutputTokens = cloneIntPtr(m.MaxOutputTokens)
-			if m.Created != nil {
-				v := *m.Created
-				m.Created = &v
-			}
-			if m.SupportedParameters != nil {
-				m.SupportedParameters = append([]string(nil), m.SupportedParameters...)
-			}
-			if m.SupportedMethods != nil {
-				m.SupportedMethods = append([]string(nil), m.SupportedMethods...)
-			}
-			if m.AdditionalAttributes != nil {
-				attrs := make(map[string]string, len(m.AdditionalAttributes))
-				for k, v := range m.AdditionalAttributes {
-					attrs[k] = v
-				}
-				m.AdditionalAttributes = attrs
-			}
-			cp.Data[i] = m
+			cp.Data[i] = cloneModel(m)
 		}
 	}
 	return &cp
@@ -380,6 +444,153 @@ func jsonProviderName(m map[string]json.RawMessage) string {
 	return string(schemas.QwenWork)
 }
 
+func jsonStringSliceValue(raw json.RawMessage) []string {
+	elems, ok := parseJSONArray(raw)
+	if !ok || len(elems) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(elems))
+	for _, elem := range elems {
+		if s := jsonStringValue(elem); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func jsonNestedObject(m map[string]json.RawMessage, key string) map[string]json.RawMessage {
+	raw := bytes.TrimSpace(m[key])
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || len(obj) == 0 {
+		return nil
+	}
+	return obj
+}
+
+func readNestedMaxOutputTokens(m map[string]json.RawMessage) int {
+	readObj := func(obj map[string]json.RawMessage) int {
+		if obj == nil {
+			return 0
+		}
+		return firstPositiveInt(
+			int(parseFlexibleInt64(obj["max_output_tokens"])),
+			int(parseFlexibleInt64(obj["maxOutputTokens"])),
+			int(parseFlexibleInt64(obj["max_completion_tokens"])),
+			int(parseFlexibleInt64(obj["maxCompletionTokens"])),
+			int(parseFlexibleInt64(obj["max_tokens"])),
+			int(parseFlexibleInt64(obj["maxTokens"])),
+		)
+	}
+	if v := readObj(m); v > 0 {
+		return v
+	}
+	for _, nestedKey := range []string{"context_config", "contextConfig", "limits", "capabilities"} {
+		if v := readObj(jsonNestedObject(m, nestedKey)); v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func parseModelArchitectureHint(m map[string]json.RawMessage) *schemas.Architecture {
+	check := func(obj map[string]json.RawMessage) *schemas.Architecture {
+		if obj == nil {
+			return nil
+		}
+		inMods := jsonStringSliceValue(obj["input_modalities"])
+		if len(inMods) == 0 {
+			inMods = jsonStringSliceValue(obj["inputModalities"])
+		}
+		outMods := jsonStringSliceValue(obj["output_modalities"])
+		if len(outMods) == 0 {
+			outMods = jsonStringSliceValue(obj["outputModalities"])
+		}
+		hasVision := false
+		visionKnown := false
+		for _, k := range []string{"is_vl", "isVL", "supports_vision", "supportsVision", "vision"} {
+			if b, ok := jsonBoolValue(obj[k]); ok {
+				hasVision = b
+				visionKnown = true
+				break
+			}
+		}
+		if len(inMods) == 0 && !visionKnown {
+			return nil
+		}
+		if len(inMods) == 0 {
+			if hasVision {
+				inMods = []string{"text", "image"}
+			} else {
+				inMods = []string{"text"}
+			}
+		} else if hasVision && !slices.Contains(inMods, "image") {
+			inMods = append(inMods, "image")
+		}
+		if len(outMods) == 0 {
+			outMods = []string{"text"}
+		}
+		modality := strings.Join(inMods, "+") + "->" + strings.Join(outMods, "+")
+		return &schemas.Architecture{
+			Modality:         schemas.Ptr(modality),
+			InputModalities:  inMods,
+			OutputModalities: outMods,
+		}
+	}
+	if arch := check(m); arch != nil {
+		return arch
+	}
+	return check(jsonNestedObject(m, "capabilities"))
+}
+
+func parseModelReasoningHint(m map[string]json.RawMessage) *schemas.ModelReasoning {
+	check := func(obj map[string]json.RawMessage) *schemas.ModelReasoning {
+		if obj == nil {
+			return nil
+		}
+		for _, k := range []string{"is_reasoning", "isReasoning", "supports_reasoning", "supportsReasoning", "thinking"} {
+			if b, ok := jsonBoolValue(obj[k]); ok && b {
+				efforts := jsonStringSliceValue(obj["reasoning_effort_levels"])
+				if len(efforts) == 0 {
+					efforts = jsonStringSliceValue(obj["supported_efforts"])
+				}
+				return &schemas.ModelReasoning{
+					DefaultEnabled:   schemas.Ptr(true),
+					SupportedEfforts: efforts,
+				}
+			}
+		}
+		return nil
+	}
+	if r := check(m); r != nil {
+		return r
+	}
+	return check(jsonNestedObject(m, "capabilities"))
+}
+
+func qwenDescriptionImpliesVision(desc string) bool {
+	return strings.Contains(desc, "图片") || strings.Contains(desc, "多模态") || strings.Contains(desc, "视觉")
+}
+
+func hasQwenRequestImageContent(messages []schemas.ChatMessage) bool {
+	for _, m := range messages {
+		if m.Content == nil {
+			continue
+		}
+		for _, blk := range m.Content.ContentBlocks {
+			if blk.Type == schemas.ChatContentBlockTypeImage || blk.ImageURLStruct != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func parseQwenWorkChatModes(raw []byte) ([]schemas.Model, error) {
 	var env qwenChatModesEnvelope
 	if json.Unmarshal(raw, &env) != nil {
@@ -461,16 +672,17 @@ func parseQwenWorkChatModes(raw []byte) ([]schemas.Model, error) {
 			tierCtx,
 			maxInput,
 		)
-		maxOutput := firstPositiveInt(
-			int(parseFlexibleInt64(item["max_output_tokens"])),
-			int(parseFlexibleInt64(item["maxOutputTokens"])),
-		)
+		maxOutput := readNestedMaxOutputTokens(item)
+		if maxOutput <= 0 {
+			maxOutput = qwenWorkMaxTokensCap
+		}
 
 		ownedBy := jsonProviderName(item)
 
 		model := schemas.Model{
-			ID:      string(schemas.QwenWork) + "/" + key,
-			OwnedBy: schemas.Ptr(ownedBy),
+			ID:              string(schemas.QwenWork) + "/" + key,
+			OwnedBy:         schemas.Ptr(ownedBy),
+			MaxOutputTokens: schemas.Ptr(maxOutput),
 		}
 		if displayName != "" {
 			model.Name = schemas.Ptr(displayName)
@@ -484,8 +696,37 @@ func parseQwenWorkChatModes(raw []byte) ([]schemas.Model, error) {
 		if maxInput > 0 {
 			model.MaxInputTokens = schemas.Ptr(maxInput)
 		}
-		if maxOutput > 0 {
-			model.MaxOutputTokens = schemas.Ptr(maxOutput)
+		if arch := parseModelArchitectureHint(item); arch != nil {
+			model.Architecture = arch
+		}
+		if reasoning := parseModelReasoningHint(item); reasoning != nil {
+			model.Reasoning = reasoning
+		}
+		if key == "flash" || key == "pro" {
+			if model.Architecture == nil {
+				if qwenDescriptionImpliesVision(description) {
+					model.Architecture = &schemas.Architecture{
+						Modality:         schemas.Ptr("text+image->text"),
+						InputModalities:  []string{"text", "image"},
+						OutputModalities: []string{"text"},
+					}
+				} else {
+					model.Architecture = &schemas.Architecture{
+						Modality:         schemas.Ptr("text->text"),
+						InputModalities:  []string{"text"},
+						OutputModalities: []string{"text"},
+					}
+				}
+			}
+			if len(model.SupportedParameters) == 0 {
+				model.SupportedParameters = append([]string(nil), qwenWorkSupportedParameters...)
+			}
+			if model.Reasoning == nil {
+				model.Reasoning = &schemas.ModelReasoning{
+					DefaultEnabled:   schemas.Ptr(false),
+					SupportedEfforts: []string{"low", "medium", "high"},
+				}
+			}
 		}
 		out = append(out, model)
 	}
@@ -597,7 +838,30 @@ func extractQwenMessageText(m schemas.ChatMessage) string {
 	return ""
 }
 
+func (p *Provider) cachedQwenModel(modelKey string) *schemas.Model {
+	if modelKey == "" {
+		return nil
+	}
+	targetID := string(schemas.QwenWork) + "/" + modelKey
+	p.modelMu.Lock()
+	defer p.modelMu.Unlock()
+	if p.models == nil {
+		return nil
+	}
+	for _, m := range p.models.Data {
+		if m.ID == targetID {
+			cp := cloneModel(m)
+			return &cp
+		}
+	}
+	return nil
+}
+
 func buildQwenWorkEnvelopeDetail(r *schemas.BifrostChatRequest) (qwenWorkEnvelope, error) {
+	return buildQwenWorkEnvelopeDetailWithModel(r, nil)
+}
+
+func buildQwenWorkEnvelopeDetailWithModel(r *schemas.BifrostChatRequest, cached *schemas.Model) (qwenWorkEnvelope, error) {
 	if r == nil || len(r.Input) == 0 {
 		return qwenWorkEnvelope{}, errors.New("qwenwork inference requires input messages")
 	}
@@ -694,12 +958,16 @@ func buildQwenWorkEnvelopeDetail(r *schemas.BifrostChatRequest) (qwenWorkEnvelop
 		messages = append(messages, msgObj)
 	}
 
+	maxTokensCap := qwenWorkMaxTokensCap
+	if cached != nil && cached.MaxOutputTokens != nil && *cached.MaxOutputTokens > 0 {
+		maxTokensCap = *cached.MaxOutputTokens
+	}
 	maxTokens := qwenWorkDefaultMaxTokens
 	if r.Params != nil && r.Params.MaxCompletionTokens != nil && *r.Params.MaxCompletionTokens > 0 {
 		maxTokens = *r.Params.MaxCompletionTokens
 	}
-	if maxTokens > qwenWorkMaxTokensCap {
-		maxTokens = qwenWorkMaxTokensCap
+	if maxTokens > maxTokensCap {
+		maxTokens = maxTokensCap
 	}
 
 	isReasoning := false
@@ -766,17 +1034,34 @@ func buildQwenWorkEnvelopeDetail(r *schemas.BifrostChatRequest) (qwenWorkEnvelop
 		}
 	}
 
+	maxInputTokens := qwenWorkDefaultMaxInputTokens
+	if cached != nil {
+		if cached.MaxInputTokens != nil && *cached.MaxInputTokens > 0 {
+			maxInputTokens = *cached.MaxInputTokens
+		} else if cached.ContextLength != nil && *cached.ContextLength > 0 {
+			maxInputTokens = *cached.ContextLength
+		}
+	}
+	displayName := modelKey
+	if cached != nil && cached.Name != nil && *cached.Name != "" {
+		displayName = *cached.Name
+	}
+	isVL := hasQwenRequestImageContent(r.Input)
+	if !isVL && cached != nil && cached.Architecture != nil && slices.Contains(cached.Architecture.InputModalities, "image") {
+		isVL = true
+	}
+
 	modelConfig := map[string]any{
 		"key":              modelKey,
-		"display_name":     modelKey,
+		"display_name":     displayName,
 		"model":            "",
 		"format":           "openai",
-		"is_vl":            false,
+		"is_vl":            isVL,
 		"is_reasoning":     isReasoning,
 		"api_key":          "",
 		"url":              "",
 		"source":           "system",
-		"max_input_tokens": qwenWorkDefaultMaxInputTokens,
+		"max_input_tokens": maxInputTokens,
 	}
 
 	requestID := uuid.NewString()
@@ -1046,7 +1331,8 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 		}
 	}
 
-	env, convErr := buildQwenWorkEnvelopeDetail(r)
+	cachedModel := p.cachedQwenModel(stripQwenWorkModelPrefix(r.Model))
+	env, convErr := buildQwenWorkEnvelopeDetailWithModel(r, cachedModel)
 	if convErr != nil {
 		releaseFallbackState()
 		return nil, providerUtils.NewBifrostBadRequestError(convErr.Error())

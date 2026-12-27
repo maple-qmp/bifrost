@@ -495,3 +495,171 @@ func BenchmarkEnrichListModelsResponse(b *testing.B) {
 		}
 	})
 }
+
+func TestEnrichListModelsResponse_CapabilitiesAndCanonicalBackfill(t *testing.T) {
+	dir := t.TempDir()
+	pricingPath := filepath.Join(dir, "pricing.json")
+	pricingJSON := []byte(`{
+		"deepseek-flash": {
+			"provider": "deepseek",
+			"mode": "chat",
+			"base_model": "deepseek-flash",
+			"max_input_tokens": 1048576,
+			"max_output_tokens": 393216,
+			"input_cost_per_token": 0.0000003,
+			"output_cost_per_token": 0.0000012
+		},
+		"glm-5.4": {
+			"provider": "zai",
+			"mode": "chat",
+			"base_model": "glm-5.4",
+			"max_input_tokens": 1000000,
+			"max_output_tokens": 128000,
+			"input_cost_per_token": 0.000001,
+			"output_cost_per_token": 0.000002,
+			"is_deprecated": true
+		},
+		"qwen3.8-max": {
+			"provider": "qwencloud",
+			"mode": "chat",
+			"base_model": "qwen3.8-max",
+			"max_input_tokens": 991808,
+			"max_output_tokens": 131072,
+			"input_cost_per_token": 0.000002,
+			"output_cost_per_token": 0.000006
+		}
+	}`)
+	if err := os.WriteFile(pricingPath, pricingJSON, 0o600); err != nil {
+		t.Fatalf("write pricing: %v", err)
+	}
+	paramsPath := filepath.Join(dir, "params.json")
+	paramsJSON := []byte(`{
+		"deepseek/deepseek-flash": {
+			"provider": "deepseek",
+			"mode": "chat",
+			"base_model": "deepseek-flash",
+			"max_input_tokens": 1048576,
+			"max_output_tokens": 393216,
+			"supports_vision": true,
+			"supports_reasoning": true,
+			"supports_function_calling": true,
+			"supported_modalities": ["text", "image"],
+			"supported_output_modalities": ["text"]
+		},
+		"zai/glm-5.4": {
+			"provider": "zai",
+			"mode": "chat",
+			"base_model": "glm-5.4",
+			"max_input_tokens": 1000000,
+			"max_output_tokens": 128000,
+			"supports_vision": true,
+			"supports_reasoning": true,
+			"reasoning_effort_levels": ["low", "high", "max"],
+			"supports_function_calling": true
+		},
+		"qwencloud/qwen3.8-max": {
+			"provider": "qwencloud",
+			"mode": "chat",
+			"base_model": "qwen3.8-max",
+			"max_input_tokens": 991808,
+			"max_output_tokens": 131072,
+			"supports_vision": true,
+			"supports_reasoning": true,
+			"supports_function_calling": true
+		},
+		"fal_ai/flash": {
+			"provider": "fal_ai",
+			"mode": "image_generation",
+			"supports_vision": true
+		}
+	}`)
+	if err := os.WriteFile(paramsPath, paramsJSON, 0o600); err != nil {
+		t.Fatalf("write params: %v", err)
+	}
+
+	ds := datasheetForTest(t, nil, bifrost.NewNoOpLogger(), datasheet.Config{
+		URL:                "file://" + pricingPath,
+		ModelParametersURL: "file://" + paramsPath,
+	})
+	if err := ds.LoadFromURLIntoMemory(t.Context()); err != nil {
+		t.Fatalf("load pricing: %v", err)
+	}
+	if err := ds.LoadModelParamsFromURLIntoMemory(t.Context()); err != nil {
+		t.Fatalf("load params: %v", err)
+	}
+	liveModels, keyconf := stateStoresForTest(t)
+	mc := &ModelCatalog{
+		datasheet: ds,
+		live:      liveModels,
+		keyconf:   keyconf,
+		done:      make(chan struct{}),
+	}
+	withTestCaches(t, mc)
+
+	qwenCap := 32000
+	qwenCtx := 1000000
+	resp := &schemas.BifrostListModelsResponse{Data: []schemas.Model{
+		{ID: "deepseek/deepseek-flash"},
+		{ID: "codebuddy/glm-5.4"},
+		{ID: "qwenwork/qwen3.8-max-preview", ContextLength: &qwenCtx, MaxInputTokens: &qwenCtx, MaxOutputTokens: &qwenCap},
+		{ID: "qwenwork/flash", ContextLength: &qwenCtx, MaxInputTokens: &qwenCtx, MaxOutputTokens: &qwenCap},
+		{ID: "codebuddy/auto"},
+	}}
+	mc.EnrichListModelsResponse(resp)
+
+	// deepseek/deepseek-flash keeps pricing and gains architecture, reasoning, supported_parameters.
+	dsModel := resp.Data[0]
+	if dsModel.Pricing == nil || dsModel.Pricing.Prompt == nil {
+		t.Fatalf("deepseek-flash missing pricing: %+v", dsModel)
+	}
+	if dsModel.Architecture == nil || !slices.Contains(dsModel.Architecture.InputModalities, "image") {
+		t.Fatalf("deepseek-flash missing vision architecture: %+v", dsModel.Architecture)
+	}
+	if dsModel.Reasoning == nil || dsModel.Reasoning.DefaultEnabled == nil || !*dsModel.Reasoning.DefaultEnabled {
+		t.Fatalf("deepseek-flash missing reasoning: %+v", dsModel.Reasoning)
+	}
+	if !slices.Contains(dsModel.SupportedParameters, "tools") {
+		t.Fatalf("deepseek-flash missing tools in SupportedParameters: %v", dsModel.SupportedParameters)
+	}
+
+	// codebuddy/glm-5.4 gains canonical limits/capabilities, NO pricing, NO inherited deprecation.
+	cbModel := resp.Data[1]
+	if cbModel.Pricing != nil {
+		t.Fatalf("codebuddy/glm-5.4 must not inherit pricing: %+v", cbModel.Pricing)
+	}
+	if cbModel.IsDeprecated {
+		t.Fatalf("codebuddy/glm-5.4 must not inherit deprecation from zai")
+	}
+	if cbModel.MaxInputTokens == nil || *cbModel.MaxInputTokens != 1000000 {
+		t.Fatalf("codebuddy/glm-5.4 MaxInputTokens = %v, want 1000000", cbModel.MaxInputTokens)
+	}
+	if cbModel.MaxOutputTokens == nil || *cbModel.MaxOutputTokens != 128000 {
+		t.Fatalf("codebuddy/glm-5.4 MaxOutputTokens = %v, want 128000", cbModel.MaxOutputTokens)
+	}
+	if cbModel.Reasoning == nil || !slices.Equal(cbModel.Reasoning.SupportedEfforts, []string{"low", "high", "max"}) {
+		t.Fatalf("codebuddy/glm-5.4 Reasoning = %+v, want efforts [low high max]", cbModel.Reasoning)
+	}
+
+	// qwenwork/qwen3.8-max-preview keeps upstream limits, gains alias canonical vision/reasoning/tools, NO pricing.
+	qwPreview := resp.Data[2]
+	if qwPreview.Pricing != nil {
+		t.Fatalf("qwenwork/qwen3.8-max-preview must not inherit pricing: %+v", qwPreview.Pricing)
+	}
+	if *qwPreview.MaxInputTokens != 1000000 || *qwPreview.MaxOutputTokens != 32000 {
+		t.Fatalf("qwenwork/qwen3.8-max-preview limits overwritten: in=%d out=%d", *qwPreview.MaxInputTokens, *qwPreview.MaxOutputTokens)
+	}
+	if qwPreview.Architecture == nil || !slices.Contains(qwPreview.Architecture.InputModalities, "image") {
+		t.Fatalf("qwenwork/qwen3.8-max-preview missing vision architecture: %+v", qwPreview.Architecture)
+	}
+	if !slices.Contains(qwPreview.SupportedParameters, "tools") {
+		t.Fatalf("qwenwork/qwen3.8-max-preview missing tools: %v", qwPreview.SupportedParameters)
+	}
+
+	// Generic IDs must not cross-match unrelated entries (e.g. fal_ai/flash).
+	if resp.Data[3].Architecture != nil {
+		t.Fatalf("qwenwork/flash must not cross-match fal_ai/flash: %+v", resp.Data[3].Architecture)
+	}
+	if resp.Data[4].MaxInputTokens != nil || resp.Data[4].Pricing != nil {
+		t.Fatalf("codebuddy/auto must remain unenriched: %+v", resp.Data[4])
+	}
+}

@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/modelcatalog/datasheet"
 )
 
 // GetModelInfo returns pricing and capability metadata for a (provider, model)
@@ -71,31 +73,30 @@ func (mc *ModelCatalog) enrichModel(model *schemas.Model) {
 		entry = mc.GetPricingEntryForModel(*model.Alias, provider)
 	}
 	ApplyModelInfo(model, entry)
+
+	if lc := mc.datasheet.GetListCapabilities(modelName, provider); lc != nil {
+		ApplyModelCapabilities(model, lc)
+	} else if model.Alias != nil {
+		if lc := mc.datasheet.GetListCapabilities(*model.Alias, provider); lc != nil {
+			ApplyModelCapabilities(model, lc)
+		}
+	}
+
+	if provider == schemas.CodeBuddy || provider == schemas.QwenWork {
+		canonEntry, canonCaps := mc.datasheet.GetCanonicalChatMetadata(modelName)
+		ApplyNonPricingModelInfo(model, canonEntry)
+		ApplyModelCapabilities(model, canonCaps)
+	}
 }
 
-// ApplyModelInfo merges catalog metadata from entry into model, filling only
-// fields the caller has not already populated. Provider-reported values always
-// win: the catalog is a backfill for what a provider's list-models response
-// leaves out, never an override of what it did report.
-//
-// Exported so the list-models handlers can enrich provider responses through
-// the same mapping that GetModelInfo uses.
-//
-// Every reference-typed field is cloned on the way in. An Entry's maps,
-// pointers and slices alias the datasheet's shared pricing row (reading a
-// struct out of that map is a shallow copy), so assigning them straight
-// through would hand callers - including third-party plugins via
-// ctx.GetModelInfo - a live handle into catalog state. A write through such a
-// handle silently rewrites the catalog for every later request, and racing the
-// pricing sync on the map is a fatal concurrent map access, not a recoverable
-// panic.
-func ApplyModelInfo(model *schemas.Model, entry *PricingEntry) {
+// ApplyNonPricingModelInfo merges non-pricing catalog metadata from entry into
+// model without setting Pricing or IsDeprecated. Used for aggregator providers
+// whose upstream lists lack limits but must not inherit another provider's
+// prices or deprecation flags.
+func ApplyNonPricingModelInfo(model *schemas.Model, entry *PricingEntry) {
 	if model == nil || entry == nil {
 		return
 	}
-
-	model.IsDeprecated = model.IsDeprecated || entry.IsDeprecated
-
 	if entry.BaseModel != "" && model.NormalizedName == nil {
 		model.NormalizedName = new(providerUtils.NormalizeBaseModelSlug(entry.BaseModel))
 	}
@@ -104,7 +105,6 @@ func ApplyModelInfo(model *schemas.Model, entry *PricingEntry) {
 		// are immutable, so there is nothing further down to alias.
 		model.AdditionalAttributes = maps.Clone(entry.AdditionalAttributes)
 	}
-
 	// ContextLength falls back to MaxInputTokens: some datasheet rows carry only
 	// the input limit, and callers treat context length as the headline number.
 	if model.ContextLength == nil {
@@ -138,6 +138,98 @@ func ApplyModelInfo(model *schemas.Model, entry *PricingEntry) {
 		arch.OutputModalities = slices.Clone(entry.Architecture.OutputModalities)
 		model.Architecture = &arch
 	}
+}
+
+// ApplyModelCapabilities backfills limits, modalities, reasoning capabilities,
+// and supported parameters from a datasheet ListCapabilities record without
+// overwriting fields the provider or an earlier enrichment step already set.
+func ApplyModelCapabilities(model *schemas.Model, lc *datasheet.ListCapabilities) {
+	if model == nil || lc == nil {
+		return
+	}
+	if model.ContextLength == nil && lc.MaxInputTokens != nil && *lc.MaxInputTokens > 0 {
+		model.ContextLength = new(*lc.MaxInputTokens)
+	}
+	if model.MaxInputTokens == nil && lc.MaxInputTokens != nil && *lc.MaxInputTokens > 0 {
+		model.MaxInputTokens = new(*lc.MaxInputTokens)
+	}
+	if model.MaxOutputTokens == nil && lc.MaxOutputTokens != nil && *lc.MaxOutputTokens > 0 {
+		model.MaxOutputTokens = new(*lc.MaxOutputTokens)
+	}
+	if model.Architecture == nil {
+		in := slices.Clone(lc.InputModalities)
+		if len(in) == 0 {
+			if lc.SupportsVision != nil {
+				if *lc.SupportsVision {
+					in = []string{"text", "image"}
+				} else {
+					in = []string{"text"}
+				}
+			} else if lc.Mode == "chat" || lc.Mode == "responses" {
+				in = []string{"text"}
+			}
+		}
+		out := slices.Clone(lc.OutputModalities)
+		if len(out) == 0 && len(in) > 0 {
+			out = []string{"text"}
+		}
+		if len(in) > 0 && len(out) > 0 {
+			modality := strings.Join(in, "+") + "->" + strings.Join(out, "+")
+			model.Architecture = &schemas.Architecture{
+				Modality:         new(modality),
+				InputModalities:  in,
+				OutputModalities: out,
+			}
+		}
+	}
+	if model.Reasoning == nil &&
+		((lc.SupportsReasoning != nil && *lc.SupportsReasoning) ||
+			(lc.AlwaysReasoning != nil && *lc.AlwaysReasoning) ||
+			len(lc.EffortLevels) > 0) {
+		defaultEnabled := true
+		if lc.DefaultEffort != nil && strings.EqualFold(*lc.DefaultEffort, "none") {
+			defaultEnabled = false
+		}
+		reasoning := &schemas.ModelReasoning{
+			DefaultEnabled:   new(defaultEnabled),
+			SupportedEfforts: slices.Clone(lc.EffortLevels),
+		}
+		if (lc.AlwaysReasoning != nil && *lc.AlwaysReasoning) || (lc.ReasoningRequired != nil && *lc.ReasoningRequired) {
+			reasoning.Mandatory = new(true)
+		}
+		if lc.DefaultEffort != nil && *lc.DefaultEffort != "" {
+			reasoning.DefaultEffort = new(*lc.DefaultEffort)
+		}
+		model.Reasoning = reasoning
+	}
+	if len(model.SupportedParameters) == 0 && len(lc.SupportedParams) > 0 {
+		model.SupportedParameters = slices.Clone(lc.SupportedParams)
+	}
+}
+
+// ApplyModelInfo merges catalog metadata from entry into model, filling only
+// fields the caller has not already populated. Provider-reported values always
+// win: the catalog is a backfill for what a provider's list-models response
+// leaves out, never an override of what it did report.
+//
+// Exported so the list-models handlers can enrich provider responses through
+// the same mapping that GetModelInfo uses.
+//
+// Every reference-typed field is cloned on the way in. An Entry's maps,
+// pointers and slices alias the datasheet's shared pricing row (reading a
+// struct out of that map is a shallow copy), so assigning them straight
+// through would hand callers - including third-party plugins via
+// ctx.GetModelInfo - a live handle into catalog state. A write through such a
+// handle silently rewrites the catalog for every later request, and racing the
+// pricing sync on the map is a fatal concurrent map access, not a recoverable
+// panic.
+func ApplyModelInfo(model *schemas.Model, entry *PricingEntry) {
+	if model == nil || entry == nil {
+		return
+	}
+
+	model.IsDeprecated = model.IsDeprecated || entry.IsDeprecated
+	ApplyNonPricingModelInfo(model, entry)
 
 	if model.Pricing != nil {
 		return

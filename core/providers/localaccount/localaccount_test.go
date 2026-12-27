@@ -1265,3 +1265,163 @@ func BenchmarkLocalAccountCodeBuddyInternationalRequest(b *testing.B) {
 		}
 	})
 }
+
+func TestLocalAccountCodeBuddyMetadataAndFiltering(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v2/enterprises/personal/models", r.URL.Path)
+		fmt.Fprint(w, `{
+			"code": 0,
+			"data": {
+				"models": [
+					{"id": "auto"},
+					{"id": "default"},
+					{"id": "fast-model"},
+					{"id": "balanced-model"},
+					{"id": "deep-model"},
+					{"id": "space-bunny"},
+					{"id": "hunyuan-image-alpha"},
+					{"id": "hunyuan-image-alpha-edit"},
+					{"id": "kling-video-v3"},
+					{"id": "minimax-video-h3"},
+					{"id": "custom-media", "mode": "image_generation"},
+					{"id": "custom-disabled", "enabled": false},
+					{"id": "deepseek-v4-flash"},
+					{"id": "deepseek-v3-2-volc"},
+					{"id": "glm-4.6"},
+					{"id": "glm-4.6v"},
+					{"id": "glm-4.7"},
+					{"id": "glm-5.0"},
+					{"id": "hunyuan-2.0-thinking"},
+					{"id": "hunyuan-chat"},
+					{"id": "hy4flash"},
+					{"id": "kimi-k2-thinking"},
+					{"id": "kimi-k2.5"},
+					{"id": "minimax-m2.5"},
+					{"id": "kimi-k3-1"},
+					{"id": "kimi-k3.1-pro", "display_name": "Kimi K3.1 Pro", "max_input_tokens": 1048576, "max_output_tokens": 131072, "is_vl": true, "is_reasoning": true},
+					{"id": "hy4flash-free"},
+					{"id": "hy4.1-flash"},
+					{"id": "hy4.1-flash-paid"},
+					{"id": "hy4std"},
+					{"id": "hy4-preview-x"},
+					{"id": "glm-5.4", "vendor": "zai", "context_length": 1000000, "max_tokens": 128000, "output_modalities": ["text"]}
+				]
+			}
+		}`)
+	}))
+	defer server.Close()
+
+	p := testProvider(t, schemas.CodeBuddy, server.URL+"/v2")
+	out, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+
+	byID := make(map[string]schemas.Model, len(out.Data))
+	for _, m := range out.Data {
+		byID[m.ID] = m
+	}
+
+	// Verify filtered entries are absent.
+	for _, dropped := range []string{
+		"codebuddy/default",
+		"codebuddy/fast-model",
+		"codebuddy/balanced-model",
+		"codebuddy/deep-model",
+		"codebuddy/space-bunny",
+		"codebuddy/hunyuan-image-alpha",
+		"codebuddy/hunyuan-image-alpha-edit",
+		"codebuddy/kling-video-v3",
+		"codebuddy/minimax-video-h3",
+		"codebuddy/custom-media",
+		"codebuddy/custom-disabled",
+		"codebuddy/deepseek-v4-flash",
+		"codebuddy/deepseek-v3-2-volc",
+		"codebuddy/glm-4.6",
+		"codebuddy/glm-4.6v",
+		"codebuddy/glm-4.7",
+		"codebuddy/glm-5.0",
+		"codebuddy/hunyuan-2.0-thinking",
+		"codebuddy/hunyuan-chat",
+		"codebuddy/hy4flash",
+		"codebuddy/kimi-k2-thinking",
+		"codebuddy/kimi-k2.5",
+		"codebuddy/minimax-m2.5",
+		"codebuddy/kimi-k3-1",
+	} {
+		require.NotContains(t, byID, dropped, "expected %s to be filtered", dropped)
+	}
+
+	// Verify kept entries and metadata extraction.
+	require.Equal(t, []string{
+		"codebuddy/auto",
+		"codebuddy/kimi-k3.1-pro",
+		"codebuddy/hy4flash-free",
+		"codebuddy/hy4.1-flash",
+		"codebuddy/hy4.1-flash-paid",
+		"codebuddy/hy4std",
+		"codebuddy/hy4-preview-x",
+		"codebuddy/glm-5.4",
+	}, func() []string {
+		ids := make([]string, len(out.Data))
+		for i, m := range out.Data {
+			ids[i] = m.ID
+		}
+		return ids
+	}())
+
+	autoM := byID["codebuddy/auto"]
+	require.NotNil(t, autoM.OwnedBy)
+	require.Equal(t, "codebuddy", *autoM.OwnedBy)
+	require.NotNil(t, autoM.Name)
+	require.Equal(t, "Auto", *autoM.Name)
+
+	kimi := byID["codebuddy/kimi-k3.1-pro"]
+	require.NotNil(t, kimi.OwnedBy)
+	require.Equal(t, "codebuddy", *kimi.OwnedBy)
+	require.NotNil(t, kimi.Name)
+	require.Equal(t, "Kimi K3.1 Pro", *kimi.Name)
+	require.NotNil(t, kimi.ContextLength)
+	require.Equal(t, 1048576, *kimi.ContextLength)
+	require.NotNil(t, kimi.MaxInputTokens)
+	require.Equal(t, 1048576, *kimi.MaxInputTokens)
+	require.NotNil(t, kimi.MaxOutputTokens)
+	require.Equal(t, 131072, *kimi.MaxOutputTokens)
+	require.NotNil(t, kimi.Architecture)
+	require.Equal(t, []string{"text", "image"}, kimi.Architecture.InputModalities)
+	require.NotNil(t, kimi.Reasoning)
+	require.True(t, *kimi.Reasoning.DefaultEnabled)
+
+	glm := byID["codebuddy/glm-5.4"]
+	require.NotNil(t, glm.OwnedBy)
+	require.Equal(t, "zai", *glm.OwnedBy)
+	require.NotNil(t, glm.ContextLength)
+	require.Equal(t, 1000000, *glm.ContextLength)
+	require.NotNil(t, glm.MaxOutputTokens)
+	require.Equal(t, 128000, *glm.MaxOutputTokens)
+
+	// Mutating returned pointers must not mutate cached copy.
+	*out.Data[1].MaxOutputTokens = 1
+	out.Data[1].Architecture.InputModalities[0] = "mutated"
+	cached, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.Equal(t, 131072, *cached.Data[1].MaxOutputTokens)
+	require.Equal(t, "text", cached.Data[1].Architecture.InputModalities[0])
+}
+
+func TestLocalAccountChatGPTOwnedByAndClone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"models":[{"slug":"gpt-6-astra"},{"slug":"gpt-6-sol","owned_by":"openai"}]}`)
+	}))
+	defer server.Close()
+
+	p := testProvider(t, schemas.ChatGPT, server.URL)
+	out, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.Len(t, out.Data, 2)
+	require.Equal(t, "chatgpt", *out.Data[0].OwnedBy)
+	require.Equal(t, "openai", *out.Data[1].OwnedBy)
+
+	*out.Data[0].OwnedBy = "mutated"
+	cached, bErr := p.ListModels(testContext(t), nil, nil)
+	require.Nil(t, bErr)
+	require.Equal(t, "chatgpt", *cached.Data[0].OwnedBy)
+}

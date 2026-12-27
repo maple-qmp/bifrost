@@ -99,24 +99,70 @@ func ToGeminiListModelsResponse(resp *schemas.BifrostListModelsResponse) *Gemini
 		NextPageToken: resp.NextPageToken,
 	}
 
+	indexByName := make(map[string]int, len(resp.Data))
 	for _, model := range resp.Data {
-		geminiModel := GeminiModel{
-			Name:                       toGeminiModelResourceName(model.ID),
-			SupportedGenerationMethods: model.SupportedMethods,
+		resourceName := toGeminiModelResourceName(model.ID)
+		var displayName string
+		if model.Name != nil && *model.Name != "" {
+			displayName = *model.Name
+		} else if model.NormalizedName != nil && *model.NormalizedName != "" {
+			displayName = *model.NormalizedName
 		}
-		if model.Name != nil {
-			geminiModel.DisplayName = *model.Name
-		}
+		var description string
 		if model.Description != nil {
-			geminiModel.Description = *model.Description
+			description = *model.Description
 		}
+		var inputLimit int
 		if model.MaxInputTokens != nil {
-			geminiModel.InputTokenLimit = *model.MaxInputTokens
+			inputLimit = *model.MaxInputTokens
+		} else if model.ContextLength != nil {
+			inputLimit = *model.ContextLength
 		}
+		var outputLimit int
 		if model.MaxOutputTokens != nil {
-			geminiModel.OutputTokenLimit = *model.MaxOutputTokens
+			outputLimit = *model.MaxOutputTokens
+		}
+		thinking := model.Reasoning != nil && (model.Reasoning.DefaultEnabled == nil || *model.Reasoning.DefaultEnabled || len(model.Reasoning.SupportedEfforts) > 0 || (model.Reasoning.Mandatory != nil && *model.Reasoning.Mandatory))
+		var methods []string
+		if len(model.SupportedMethods) > 0 {
+			methods = append([]string(nil), model.SupportedMethods...)
+		} else if inputLimit > 0 || outputLimit > 0 || model.Architecture != nil || len(model.SupportedParameters) > 0 {
+			methods = []string{"generateContent"}
 		}
 
+		if i, ok := indexByName[resourceName]; ok {
+			existing := &geminiResponse.Models[i]
+			if existing.DisplayName == "" && displayName != "" {
+				existing.DisplayName = displayName
+			}
+			if existing.Description == "" && description != "" {
+				existing.Description = description
+			}
+			if existing.InputTokenLimit == 0 && inputLimit > 0 {
+				existing.InputTokenLimit = inputLimit
+			}
+			if existing.OutputTokenLimit == 0 && outputLimit > 0 {
+				existing.OutputTokenLimit = outputLimit
+			}
+			if !existing.Thinking && thinking {
+				existing.Thinking = true
+			}
+			if len(existing.SupportedGenerationMethods) == 0 && len(methods) > 0 {
+				existing.SupportedGenerationMethods = methods
+			}
+			continue
+		}
+
+		geminiModel := GeminiModel{
+			Name:                       resourceName,
+			DisplayName:                displayName,
+			Description:                description,
+			InputTokenLimit:            inputLimit,
+			OutputTokenLimit:           outputLimit,
+			Thinking:                   thinking,
+			SupportedGenerationMethods: methods,
+		}
+		indexByName[resourceName] = len(geminiResponse.Models)
 		geminiResponse.Models = append(geminiResponse.Models, geminiModel)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/bytedance/sonic"
 	providerUtils "github.com/maximhq/bifrost/core/providers/utils"
 	"github.com/maximhq/bifrost/core/schemas"
 )
@@ -144,5 +145,64 @@ func BenchmarkToAnthropicListModelsResponse(b *testing.B) {
 				_ = ToAnthropicListModelsResponse(resp)
 			}
 		})
+	}
+}
+
+func TestToAnthropicListModelsResponse_MergeAndOmitZeroCreatedAt(t *testing.T) {
+	ts := int64(1700000000)
+	resp := &schemas.BifrostListModelsResponse{Data: []schemas.Model{
+		// Empty first entry (like codebuddy) followed by populated entry (like qwenwork).
+		{ID: "codebuddy/glm-5.4"},
+		{
+			ID:              "qwenwork/glm-5.4",
+			Name:            schemas.Ptr("GLM-5.4"),
+			Description:     schemas.Ptr("Coding model"),
+			Created:         &ts,
+			ContextLength:   schemas.Ptr(1000000),
+			MaxOutputTokens: schemas.Ptr(32000),
+			ProviderExtra:   json.RawMessage(`{"thinking":true}`),
+		},
+		// Entry without Created must omit created_at in both encoding/json and sonic.ConfigStd.
+		{ID: "codebuddy/auto", Name: schemas.Ptr("Auto")},
+	}}
+
+	got := ToAnthropicListModelsResponse(resp)
+	if len(got.Data) != 2 {
+		t.Fatalf("got %d models, want 2", len(got.Data))
+	}
+
+	merged := got.Data[0]
+	if merged.ID != "glm-5.4" || merged.DisplayName != "GLM-5.4" || merged.Description != "Coding model" {
+		t.Fatalf("unexpected merged header: %+v", merged)
+	}
+	if merged.MaxInputTokens == nil || *merged.MaxInputTokens != 1000000 {
+		t.Fatalf("merged MaxInputTokens = %v, want 1000000", merged.MaxInputTokens)
+	}
+	if merged.MaxTokens == nil || *merged.MaxTokens != 32000 {
+		t.Fatalf("merged MaxTokens = %v, want 32000", merged.MaxTokens)
+	}
+	if merged.CreatedAt.Unix() != ts {
+		t.Fatalf("merged CreatedAt = %v, want unix %d", merged.CreatedAt, ts)
+	}
+	if string(merged.Capabilities) != `{"thinking":true}` {
+		t.Fatalf("merged Capabilities = %s, want {\"thinking\":true}", merged.Capabilities)
+	}
+
+	// Verify both encoding/json and sonic.ConfigStd omit zero created_at.
+	for name, marshal := range map[string]func(any) ([]byte, error){
+		"encoding/json": json.Marshal,
+		"sonic":         sonic.ConfigStd.Marshal,
+	} {
+		raw, err := marshal(got.Data[1])
+		if err != nil {
+			t.Fatalf("%s marshal failed: %v", name, err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatalf("%s unmarshal failed: %v", name, err)
+		}
+		if v, exists := fields["created_at"]; exists {
+			t.Errorf("%s emitted zero created_at=%v in %s", name, v, raw)
+		}
 	}
 }

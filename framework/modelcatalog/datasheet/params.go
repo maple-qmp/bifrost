@@ -232,6 +232,9 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 	paramsData, overrideOnly := s.withParamsEntryOverrides(paramsData)
 	newResponseTypes := make(map[string][]string, len(paramsData))
 	newParamsIndex := make(map[string][]string, len(paramsData))
+	newListCaps := make(map[string]ListCapabilities, len(paramsData))
+	newCanonicalChatCaps := make(map[string]ListCapabilities)
+	newCanonicalChatCapsKeys := make(map[string]string)
 	newModelKeys := make([]string, 0, len(paramsData))
 	applied := 0
 
@@ -284,8 +287,25 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 			newResponseTypes[model] = outputs
 		}
 
-		if supported := extractSupportedParams(&caps); len(supported) > 0 {
+		supported := extractSupportedParams(&caps)
+		if len(supported) > 0 {
 			newParamsIndex[model] = supported
+		}
+
+		if !IsEmptyModelCapabilities(&caps) {
+			lc := buildListCapabilities(&caps, rawData, supported)
+			newListCaps[model] = lc
+			modeLower := strings.ToLower(strings.TrimSpace(lc.Mode))
+			if modeLower == "" || modeLower == "chat" || modeLower == "responses" {
+				baseModel := gjson.GetBytes(rawData, "base_model").String()
+				for _, slug := range canonicalSlugCandidates(model, baseModel) {
+					cur, exists := newCanonicalChatCaps[slug]
+					if !exists || canonicalCapsBeats(lc, model, cur, newCanonicalChatCapsKeys[slug]) {
+						newCanonicalChatCaps[slug] = lc
+						newCanonicalChatCapsKeys[slug] = model
+					}
+				}
+			}
 		}
 
 	}
@@ -308,6 +328,8 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 	fillTable(s.supportedResponseTypes, newResponseTypes)
 	fillTable(s.supportedParams, newParamsIndex)
 	fillTable(s.paramsOverrideOnly, overrideOnly)
+	fillTable(s.listCaps, newListCaps)
+	fillTable(s.canonicalChatCaps, newCanonicalChatCaps)
 	s.modelParameterKeys.store(newModelKeys)
 	s.mu.Unlock()
 
@@ -514,4 +536,66 @@ func (s *Store) modelParameterCandidates(model string) []string {
 	}
 
 	return candidates
+}
+
+func gjsonStringSlice(rawData []byte, path string) []string {
+	res := gjson.GetBytes(rawData, path)
+	if !res.IsArray() {
+		return nil
+	}
+	var out []string
+	for _, elem := range res.Array() {
+		if elem.Type != gjson.String {
+			continue
+		}
+		if s := strings.TrimSpace(elem.Str); s != "" && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func buildListCapabilities(caps *schemas.ModelCapabilities, rawData []byte, supported []string) ListCapabilities {
+	lc := ListCapabilities{
+		Provider:        strings.TrimSpace(gjson.GetBytes(rawData, "provider").String()),
+		SupportedParams: slices.Clone(supported),
+		InputModalities: gjsonStringSlice(rawData, "supported_modalities"),
+		OutputModalities: gjsonStringSlice(rawData, "supported_output_modalities"),
+	}
+	if caps.Mode != nil {
+		lc.Mode = strings.TrimSpace(*caps.Mode)
+	}
+	if maxIn := gjson.GetBytes(rawData, "max_input_tokens"); maxIn.Exists() && maxIn.Int() > 0 {
+		v := int(maxIn.Int())
+		lc.MaxInputTokens = &v
+	}
+	if caps.MaxOutputTokens != nil && *caps.MaxOutputTokens > 0 {
+		v := *caps.MaxOutputTokens
+		lc.MaxOutputTokens = &v
+	} else if maxTok := gjson.GetBytes(rawData, "max_tokens"); maxTok.Exists() && maxTok.Int() > 0 {
+		v := int(maxTok.Int())
+		lc.MaxOutputTokens = &v
+	}
+	if caps.SupportsVision != nil {
+		v := *caps.SupportsVision
+		lc.SupportsVision = &v
+	}
+	if caps.SupportsReasoning != nil {
+		v := *caps.SupportsReasoning
+		lc.SupportsReasoning = &v
+	}
+	if caps.ReasoningRequired != nil {
+		v := *caps.ReasoningRequired
+		lc.ReasoningRequired = &v
+	}
+	if caps.AlwaysReasoning != nil {
+		v := *caps.AlwaysReasoning
+		lc.AlwaysReasoning = &v
+	}
+	if caps.DefaultReasoningEffort != nil {
+		v := *caps.DefaultReasoningEffort
+		lc.DefaultEffort = &v
+	}
+	lc.EffortLevels = slices.Clone(caps.ReasoningEffortLevels)
+	return lc
 }
