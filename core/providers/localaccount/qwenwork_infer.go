@@ -512,23 +512,19 @@ func parseModelArchitectureHint(m map[string]json.RawMessage) *schemas.Architect
 			outMods = jsonStringSliceValue(obj["outputModalities"])
 		}
 		hasVision := false
-		visionKnown := false
 		for _, k := range []string{"is_vl", "isVL", "supports_vision", "supportsVision", "vision"} {
 			if b, ok := jsonBoolValue(obj[k]); ok {
 				hasVision = b
-				visionKnown = true
 				break
 			}
 		}
-		if len(inMods) == 0 && !visionKnown {
+		// Treat false/absent vision booleans without explicit input_modalities as unknown
+		// so catalog enrichment can backfill vision metadata on upstream false negatives.
+		if len(inMods) == 0 && !hasVision {
 			return nil
 		}
 		if len(inMods) == 0 {
-			if hasVision {
-				inMods = []string{"text", "image"}
-			} else {
-				inMods = []string{"text"}
-			}
+			inMods = []string{"text", "image"}
 		} else if hasVision && !slices.Contains(inMods, "image") {
 			inMods = append(inMods, "image")
 		}
@@ -698,24 +694,22 @@ func parseQwenWorkChatModes(raw []byte) ([]schemas.Model, error) {
 		}
 		if arch := parseModelArchitectureHint(item); arch != nil {
 			model.Architecture = arch
+		} else if qwenDescriptionImpliesVision(description) {
+			model.Architecture = &schemas.Architecture{
+				Modality:         schemas.Ptr("text+image->text"),
+				InputModalities:  []string{"text", "image"},
+				OutputModalities: []string{"text"},
+			}
 		}
 		if reasoning := parseModelReasoningHint(item); reasoning != nil {
 			model.Reasoning = reasoning
 		}
 		if key == "flash" || key == "pro" {
 			if model.Architecture == nil {
-				if qwenDescriptionImpliesVision(description) {
-					model.Architecture = &schemas.Architecture{
-						Modality:         schemas.Ptr("text+image->text"),
-						InputModalities:  []string{"text", "image"},
-						OutputModalities: []string{"text"},
-					}
-				} else {
-					model.Architecture = &schemas.Architecture{
-						Modality:         schemas.Ptr("text->text"),
-						InputModalities:  []string{"text"},
-						OutputModalities: []string{"text"},
-					}
+				model.Architecture = &schemas.Architecture{
+					Modality:         schemas.Ptr("text->text"),
+					InputModalities:  []string{"text"},
+					OutputModalities: []string{"text"},
 				}
 			}
 			if len(model.SupportedParameters) == 0 {

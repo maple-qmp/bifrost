@@ -412,7 +412,7 @@ func parseCodeBuddyModels(rawItems []json.RawMessage) ([]schemas.Model, *schemas
 		seen[id] = true
 
 		ownedBy := jsonFirstString(item, "owned_by", "ownedBy", "vendor", "vendor_name", "provider", "provider_name")
-		if ownedBy == "" {
+		if len(ownedBy) < 2 {
 			ownedBy = string(schemas.CodeBuddy)
 		}
 		name := jsonFirstString(item, "display_name", "displayName", "name")

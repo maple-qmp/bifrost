@@ -1299,9 +1299,9 @@ func TestLocalAccountCodeBuddyMetadataAndFiltering(t *testing.T) {
 					{"id": "minimax-m2.5"},
 					{"id": "kimi-k3-1"},
 					{"id": "kimi-k3.1-pro", "display_name": "Kimi K3.1 Pro", "max_input_tokens": 1048576, "max_output_tokens": 131072, "is_vl": true, "is_reasoning": true},
-					{"id": "hy4flash-free"},
-					{"id": "hy4.1-flash"},
-					{"id": "hy4.1-flash-paid"},
+					{"id": "hy4flash-free", "vendor": "f"},
+					{"id": "hy4.1-flash", "provider": "e"},
+					{"id": "hy4.1-flash-paid", "owned_by": "j"},
 					{"id": "hy4std"},
 					{"id": "hy4-preview-x"},
 					{"id": "glm-5.4", "vendor": "zai", "context_length": 1000000, "max_tokens": 128000, "output_modalities": ["text"]}
@@ -1397,6 +1397,13 @@ func TestLocalAccountCodeBuddyMetadataAndFiltering(t *testing.T) {
 	require.Equal(t, 1000000, *glm.ContextLength)
 	require.NotNil(t, glm.MaxOutputTokens)
 	require.Equal(t, 128000, *glm.MaxOutputTokens)
+
+	// Opaque single-letter internal vendor/provider/owned_by codes normalize to "codebuddy".
+	for _, id := range []string{"codebuddy/hy4flash-free", "codebuddy/hy4.1-flash", "codebuddy/hy4.1-flash-paid"} {
+		m := byID[id]
+		require.NotNil(t, m.OwnedBy, id)
+		require.Equal(t, "codebuddy", *m.OwnedBy, id)
+	}
 
 	// Mutating returned pointers must not mutate cached copy.
 	*out.Data[1].MaxOutputTokens = 1

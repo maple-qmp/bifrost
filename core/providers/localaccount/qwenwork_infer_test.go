@@ -1382,4 +1382,21 @@ func TestQwenWorkListModelsUnifiedOutputLimitAndEnvelope(t *testing.T) {
 		require.NotNil(t, m.MaxOutputTokens)
 		require.Equal(t, qwenWorkMaxTokensCap, *m.MaxOutputTokens)
 	}
+
+	// False upstream is_vl without explicit input_modalities must not block catalog vision backfill,
+	// while a multimodal description sets text+image->text directly.
+	falseVisionRaw := `{
+		"schema_version": 2,
+		"catalog": [
+			{"key": "minimax-m4", "description": "覆盖实时对话、复杂 Agent 与重度编程", "is_vl": false},
+			{"key": "glm-5.3-flash", "description": "轻量多模态，擅长视觉编程", "is_vl": false}
+		]
+	}`
+	fvModels, err := parseQwenWorkChatModes([]byte(falseVisionRaw))
+	require.NoError(t, err)
+	require.Len(t, fvModels, 2)
+	require.Nil(t, fvModels[0].Architecture)
+	require.NotNil(t, fvModels[1].Architecture)
+	require.Equal(t, []string{"text", "image"}, fvModels[1].Architecture.InputModalities)
+	require.Equal(t, "text+image->text", *fvModels[1].Architecture.Modality)
 }
