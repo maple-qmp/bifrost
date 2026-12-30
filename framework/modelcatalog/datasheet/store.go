@@ -64,6 +64,9 @@ type Store struct {
 	supportedParams        map[string][]string                            // model → [temperature, top_p, …]
 	parameterRows          map[string]parameterRow                        // usable rows, including empty allowlists
 	qualifiedParameterKeys map[string][]string                            // final path component → sorted qualified keys
+	listCaps               map[string]ListCapabilities                    // raw row key → list-models capability view
+	canonicalChatCaps      map[string]ListCapabilities                    // lowercase bare chat slug → best canonical capability view
+	canonicalChatPricing   map[string]configstoreTables.TableModelPricing // lowercase bare chat slug → best canonical pricing row
 	modelParamsSyncMu      sync.Mutex                                     // serialize DB snapshot, write, and publication
 
 	// onModelParametersApplied fires after a model-parameters reload lands, so
@@ -580,6 +583,8 @@ func (s *Store) rebuildDatasheetViewUnsafe(rows []configstoreTables.TableModelPr
 		slices.Sort(models)
 		s.deprecatedByProvider[provider] = models
 	}
+
+	s.rebuildCanonicalChatPricingUnsafe(rows)
 
 	s.writeGen.Add(1)
 }

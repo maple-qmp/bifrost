@@ -875,6 +875,7 @@ type ProviderConfig struct {
 	RawRequestResponseMode   schemas.RawRequestResponseMode    `json:"raw_request_response_mode,omitempty"`   // Which requests the raw toggles apply to: "all" (default) or "errors_only"
 	CustomProviderConfig     *schemas.CustomProviderConfig     `json:"custom_provider_config,omitempty"`      // Custom provider configuration
 	OpenAIConfig             *schemas.OpenAIConfig             `json:"openai_config,omitempty"`               // OpenAI-specific configuration
+	LocalAccountConfig       *schemas.LocalAccountConfig       `json:"local_account_config,omitempty"`        // Local account credential reference and compatibility settings
 	SafeguardsClassifier     *schemas.SafeguardsClassifier     `json:"safeguards_classifier,omitempty"`
 	PromptCache              *schemas.PromptCacheConfig        `json:"prompt_cache,omitempty"`         // Prompt-cache breakpoint injection
 	InjectedTools            []schemas.InjectedTool            `json:"injected_tools,omitempty"`       // MCP tools injected and auto-executed server side
@@ -902,6 +903,7 @@ func (p *ProviderConfig) Redacted() *ProviderConfig {
 		RawRequestResponseMode:   p.RawRequestResponseMode,
 		CustomProviderConfig:     p.CustomProviderConfig,
 		OpenAIConfig:             p.OpenAIConfig,
+		LocalAccountConfig:       p.LocalAccountConfig,
 		SafeguardsClassifier:     p.SafeguardsClassifier,
 		PromptCache:              p.PromptCache,
 		InjectedTools:            p.InjectedTools,
@@ -1308,6 +1310,13 @@ func (p *ProviderConfig) generateConfigHash(providerName string, customProviderC
 		hash.Write(customProviderConfig)
 	}
 
+	if p.LocalAccountConfig != nil {
+		data, err := schemas.MarshalSorted(p.LocalAccountConfig)
+		if err != nil {
+			return "", err
+		}
+		hash.Write(data)
+	}
 	// Hash OpenAIConfig
 	if p.OpenAIConfig != nil {
 		data, err := sonic.Marshal(p.OpenAIConfig)

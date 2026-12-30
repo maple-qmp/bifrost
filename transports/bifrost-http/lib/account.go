@@ -10,7 +10,18 @@ import (
 	"github.com/maximhq/bifrost/core/network"
 	"github.com/maximhq/bifrost/core/schemas"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/framework/encrypt"
 )
+
+type localAccountEncryptCipher struct{}
+
+func (localAccountEncryptCipher) Encrypt(plaintext string) (string, error) {
+	return encrypt.Encrypt(plaintext)
+}
+
+func (localAccountEncryptCipher) Decrypt(ciphertext string) (string, error) {
+	return encrypt.Decrypt(ciphertext)
+}
 
 // BaseAccount implements the Account interface for Bifrost.
 // It manages provider configurations using a in-memory store for persistent storage.
@@ -112,6 +123,16 @@ func (baseAccount *BaseAccount) GetConfigForProvider(providerKey schemas.ModelPr
 	providerConfig.RawRequestResponseMode = config.RawRequestResponseMode
 	if config.CustomProviderConfig != nil {
 		providerConfig.CustomProviderConfig = config.CustomProviderConfig
+	}
+	if schemas.IsLocalAccountProvider(providerKey) {
+		providerConfig.LocalAccountConfig = &schemas.LocalAccountConfig{DataDir: baseAccount.store.ConfigDir()}
+		if config.LocalAccountConfig != nil {
+			*providerConfig.LocalAccountConfig = *config.LocalAccountConfig
+			providerConfig.LocalAccountConfig.DataDir = baseAccount.store.ConfigDir()
+		}
+		if encrypt.IsEnabled() {
+			providerConfig.LocalAccountConfig.CredentialCipher = localAccountEncryptCipher{}
+		}
 	}
 	if config.OpenAIConfig != nil {
 		providerConfig.OpenAIConfig = config.OpenAIConfig

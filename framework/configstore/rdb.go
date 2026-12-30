@@ -866,6 +866,7 @@ func (s *RDBConfigStore) UpdateProvidersConfig(ctx context.Context, providers ma
 			RawRequestResponseMode:   string(providerConfig.RawRequestResponseMode),
 			CustomProviderConfig:     providerConfig.CustomProviderConfig,
 			OpenAIConfig:             providerConfig.OpenAIConfig,
+			LocalAccountConfig:       providerConfig.LocalAccountConfig,
 			SafeguardsClassifier:     providerConfig.SafeguardsClassifier,
 			PromptCache:              providerConfig.PromptCache,
 			InjectedTools:            providerConfig.InjectedTools,
@@ -1167,6 +1168,7 @@ func (s *RDBConfigStore) UpdateProvider(ctx context.Context, provider schemas.Mo
 	dbProvider.RawRequestResponseMode = string(configCopy.RawRequestResponseMode)
 	dbProvider.CustomProviderConfig = configCopy.CustomProviderConfig
 	dbProvider.OpenAIConfig = configCopy.OpenAIConfig
+	dbProvider.LocalAccountConfig = configCopy.LocalAccountConfig
 	dbProvider.SafeguardsClassifier = configCopy.SafeguardsClassifier
 	dbProvider.PromptCache = configCopy.PromptCache
 	dbProvider.InjectedTools = configCopy.InjectedTools
@@ -1375,6 +1377,7 @@ func (s *RDBConfigStore) AddProvider(ctx context.Context, provider schemas.Model
 		RawRequestResponseMode:   string(configCopy.RawRequestResponseMode),
 		CustomProviderConfig:     configCopy.CustomProviderConfig,
 		OpenAIConfig:             configCopy.OpenAIConfig,
+		LocalAccountConfig:       configCopy.LocalAccountConfig,
 		SafeguardsClassifier:     configCopy.SafeguardsClassifier,
 		PromptCache:              configCopy.PromptCache,
 		InjectedTools:            configCopy.InjectedTools,
@@ -1608,6 +1611,7 @@ func (s *RDBConfigStore) GetProviderConfig(ctx context.Context, provider schemas
 		RawRequestResponseMode:   schemas.RawRequestResponseMode(dbProvider.RawRequestResponseMode),
 		CustomProviderConfig:     dbProvider.CustomProviderConfig,
 		OpenAIConfig:             dbProvider.OpenAIConfig,
+		LocalAccountConfig:       dbProvider.LocalAccountConfig,
 		SafeguardsClassifier:     dbProvider.SafeguardsClassifier,
 		PromptCache:              dbProvider.PromptCache,
 		InjectedTools:            dbProvider.InjectedTools,

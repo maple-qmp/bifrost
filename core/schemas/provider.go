@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -666,6 +667,7 @@ type ProviderConfig struct {
 	IgnoreProviderCost      bool                    `json:"ignore_provider_cost"`                // Ignore provider-reported usage.cost and price the request from Bifrost's catalog and overrides (default: false)
 	CustomProviderConfig    *CustomProviderConfig   `json:"custom_provider_config,omitempty"`
 	OpenAIConfig            *OpenAIConfig           `json:"openai_config,omitempty"`
+	LocalAccountConfig      *LocalAccountConfig     `json:"local_account_config,omitempty"`
 	PromptCache             *PromptCacheConfig      `json:"prompt_cache,omitempty"`
 	InjectedTools           []InjectedTool          `json:"injected_tools,omitempty"`
 	Passthrough             *PassthroughPolicy      `json:"passthrough,omitempty"`          // Routes the HTTP passthrough endpoints may forward; nil forwards every route
@@ -980,4 +982,109 @@ type WebSocketCapableProvider interface {
 	WebSocketResponsesURL(key Key) string
 	// WebSocketHeaders returns the headers required for the upstream WebSocket connection.
 	WebSocketHeaders(key Key) map[string]string
+}
+
+// CredentialCipher encrypts and decrypts locally stored account credential payloads.
+type CredentialCipher interface {
+	Encrypt(plaintext string) (string, error)
+	Decrypt(ciphertext string) (string, error)
+}
+
+// LocalAccountConfig references credentials managed locally, never embedded tokens.
+type LocalAccountConfig struct {
+	CredentialFile       string `json:"credential_file,omitempty"`
+	PromptCompat         *bool  `json:"prompt_compat,omitempty"`
+	AutoCheckin          *bool  `json:"auto_checkin,omitempty"`
+	CheckinTime          string `json:"checkin_time,omitempty"`
+	WasmPath             string `json:"wasm_path,omitempty"`
+	WasmPoolSize         int    `json:"wasm_pool_size,omitempty"`
+	ClientVersion        string `json:"client_version,omitempty"`
+	ReleaseVersion       string `json:"release_version,omitempty"`
+	Origin               string `json:"origin,omitempty"`
+	ModelCooldownSeconds int    `json:"model_cooldown_seconds,omitempty"`
+	// DataDir and CredentialCipher are supplied by the host and are never serialized or hashed.
+	DataDir          string           `json:"-"`
+	CredentialCipher CredentialCipher `json:"-"`
+}
+
+// DefaultLocalAccountCheckinTime is the default local daily check-in time (HH:MM).
+const DefaultLocalAccountCheckinTime = "09:00"
+
+// ParseLocalAccountCheckinTime parses a 24-hour HH:MM check-in time string.
+// An empty string resolves to DefaultLocalAccountCheckinTime.
+func ParseLocalAccountCheckinTime(value string) (hour, minute int, normalized string, err error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 9, 0, DefaultLocalAccountCheckinTime, nil
+	}
+	if len(trimmed) != 5 || trimmed[2] != ':' {
+		return 0, 0, "", fmt.Errorf("checkin_time must be in HH:MM 24-hour format")
+	}
+	for _, idx := range []int{0, 1, 3, 4} {
+		if trimmed[idx] < '0' || trimmed[idx] > '9' {
+			return 0, 0, "", fmt.Errorf("checkin_time must be in HH:MM 24-hour format")
+		}
+	}
+	h := int(trimmed[0]-'0')*10 + int(trimmed[1]-'0')
+	m := int(trimmed[3]-'0')*10 + int(trimmed[4]-'0')
+	if h > 23 || m > 59 {
+		return 0, 0, "", fmt.Errorf("checkin_time must be between 00:00 and 23:59")
+	}
+	return h, m, trimmed, nil
+}
+
+// MaxLocalAccountWasmPoolSize caps configurable WASM instance pool sizes.
+const MaxLocalAccountWasmPoolSize = 64
+
+// ValidateLocalAccountConfig validates local account provider settings.
+func ValidateLocalAccountConfig(cfg *LocalAccountConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if strings.ContainsAny(cfg.CredentialFile, "\r\n\x00") {
+		return fmt.Errorf("credential_file must be a valid local file path")
+	}
+	if strings.ContainsAny(cfg.WasmPath, "\r\n\x00") {
+		return fmt.Errorf("wasm_path must be a valid local file path")
+	}
+	if strings.ContainsAny(cfg.ClientVersion, "\r\n\x00") {
+		return fmt.Errorf("client_version must not contain control characters")
+	}
+	if strings.ContainsAny(cfg.ReleaseVersion, "\r\n\x00") {
+		return fmt.Errorf("release_version must not contain control characters")
+	}
+	if cfg.WasmPoolSize < 0 || cfg.WasmPoolSize > MaxLocalAccountWasmPoolSize {
+		return fmt.Errorf("wasm_pool_size must be between 0 and %d", MaxLocalAccountWasmPoolSize)
+	}
+	if cfg.ModelCooldownSeconds < 0 {
+		return fmt.Errorf("model_cooldown_seconds must be non-negative")
+	}
+	if err := validateLocalAccountOrigin(cfg.Origin); err != nil {
+		return err
+	}
+	_, _, _, err := ParseLocalAccountCheckinTime(cfg.CheckinTime)
+	return err
+}
+
+func validateLocalAccountOrigin(origin string) error {
+	trimmed := strings.TrimSpace(origin)
+	if trimmed == "" || trimmed == "prod" || trimmed == "daily" {
+		return nil
+	}
+	if strings.ContainsAny(origin, "\r\n\x00") {
+		return fmt.Errorf("origin must not contain control characters")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("origin must be 'prod', 'daily', or a valid https URL: %w", err)
+	}
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("origin must be 'prod', 'daily', or a clean https URL with host")
+	}
+	return nil
+}
+
+// IsLocalAccountProvider identifies providers whose credentials are managed outside the key pool.
+func IsLocalAccountProvider(provider ModelProvider) bool {
+	return provider == ChatGPT || provider == CodeBuddy || provider == QwenWork
 }

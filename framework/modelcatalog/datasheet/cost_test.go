@@ -8371,6 +8371,16 @@ func TestCalculateCostForUsage_LiveVoiceDuration(t *testing.T) {
 	}
 }
 
+func TestLocalAccountChatGPTDoesNotUseAPIPrices(t *testing.T) {
+	s := testStoreWithPricing(map[string]configstoreTables.TableModelPricing{})
+	usage := &schemas.BifrostLLMUsage{PromptTokens: 100, CompletionTokens: 10, Cost: &schemas.BifrostCost{TotalCost: 1}}
+	ri := schemas.RoutingInfo{Provider: schemas.ChatGPT, Model: "gpt-test"}
+	require.Nil(t, s.CalculateCostBreakdownForUsage(usage, ri, schemas.ChatCompletionRequest, nil))
+	require.Zero(t, s.CalculateCostForUsage(usage, ri, schemas.ChatCompletionRequest, nil))
+	result := &schemas.BifrostResponse{ChatResponse: &schemas.BifrostChatResponse{Usage: usage, ExtraFields: schemas.BifrostResponseExtraFields{Provider: schemas.ChatGPT, RequestType: schemas.ChatCompletionRequest}}}
+	require.Nil(t, s.CalculateCostBreakdown(result, nil))
+}
+
 // TestCalculateCost_VoiceLiveRates pins Azure Voice Live pricing: a turn marked with the voice_live
 // pricing surface uses the model's _voice_live rates, splitting audio into the parts Azure Speech
 // handled (standard and custom speech rates) and the rest (audio rate). An unset _voice_live rate falls

@@ -976,6 +976,9 @@
       "type": "object",
       "description": "AI provider configurations",
       "properties": {
+        "chatgpt": { "$ref": "#/$defs/provider_with_local_account" },
+        "codebuddy": { "$ref": "#/$defs/provider_with_local_account" },
+        "qwenwork": { "$ref": "#/$defs/provider_with_local_account" },
         "openai": {
           "$ref": "#/$defs/provider"
         },
@@ -2054,6 +2057,7 @@
               "concurrency_and_buffer_size": {
                 "$ref": "#/$defs/concurrency_and_buffer_size"
               },
+              "local_account_config": { "$ref": "#/$defs/local_account_config" },
               "openai_config": {
                 "$ref": "#/$defs/openai_config"
               },
@@ -5963,6 +5967,89 @@
   },
   "additionalProperties": false,
   "$defs": {
+    "provider_with_local_account": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "network_config": {
+              "$ref": "#/$defs/provider/properties/network_config"
+            },
+            "concurrency_and_buffer_size": {
+              "$ref": "#/$defs/provider/properties/concurrency_and_buffer_size"
+            },
+            "proxy_config": {
+              "$ref": "#/$defs/provider/properties/proxy_config"
+            },
+            "send_back_raw_request": {
+              "$ref": "#/$defs/provider/properties/send_back_raw_request"
+            },
+            "send_back_raw_response": {
+              "$ref": "#/$defs/provider/properties/send_back_raw_response"
+            },
+            "store_raw_request_response": {
+              "$ref": "#/$defs/provider/properties/store_raw_request_response"
+            },
+            "ignore_provider_cost": {
+              "$ref": "#/$defs/provider/properties/ignore_provider_cost"
+            },
+            "prompt_cache": {
+              "$ref": "#/$defs/provider/properties/prompt_cache"
+            },
+            "injected_tools": {
+              "$ref": "#/$defs/provider/properties/injected_tools"
+            },
+            "local_account_config": {
+              "$ref": "#/$defs/provider/properties/local_account_config"
+            },
+            "keys": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "maxItems": 0,
+              "description": "Account providers use local credentials and do not accept API keys."
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "custom_provider_config"
+          ],
+          "properties": {
+            "custom_provider_config": {
+              "$ref": "#/$defs/custom_provider_config"
+            }
+          }
+        }
+      ]
+    },
+
+    "local_account_config": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "credential_file": { "type": "string", "description": "Local account credential file; defaults to Bifrost's accounts directory for ChatGPT/QwenWork and desktop discovery for CodeBuddy." },
+        "prompt_compat": { "type": "boolean", "default": true, "description": "Apply CodeBuddy system prompt compatibility rules." },
+        "auto_checkin": { "type": "boolean", "default": false, "description": "Enable daily automatic check-in for CodeBuddy." },
+        "checkin_time": { "type": "string", "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$", "default": "09:00", "description": "Local daily check-in time in HH:MM 24-hour format for CodeBuddy." },
+        "wasm_path": { "type": "string", "description": "Path to QwenWork qoder_auth_wasm_bg.wasm file; defaults to local desktop app discovery." },
+        "wasm_pool_size": { "type": "integer", "minimum": 0, "maximum": 64, "description": "Bounded wazero WASM instance pool size for QwenWork (0 uses default min(GOMAXPROCS, 8))." },
+        "client_version": { "type": "string", "description": "Override QwenWork desktop client version header." },
+        "release_version": { "type": "string", "description": "Override QwenWork release version header." },
+        "origin": {
+          "type": "string",
+          "description": "QwenWork upstream origin: 'prod', 'daily', or a clean https:// URL.",
+          "oneOf": [
+            { "enum": ["", "prod", "daily"] },
+            { "type": "string", "pattern": "^https://[^\\s/@?#]+(:[0-9]+)?(/.*)?$" }
+          ]
+        },
+        "model_cooldown_seconds": { "type": "integer", "minimum": 0, "description": "Per-(account, model) 429 cooldown duration in seconds for QwenWork (0 uses default 60s)." }
+      }
+    },
     "object_storage_tag_logs": {
       "allOf": [{ "$ref": "#/$defs/object_storage_tag" }],
       "properties": { "field": { "enum": ["provider", "model", "status", "object_type", "virtual_key_id", "virtual_key_name", "selected_key_id", "selected_key_name", "routing_rule_id", "routing_rule_name", "alias", "app", "stream", "has_error", "date", "team_id", "team_name", "customer_id", "customer_name", "user_id", "user_name", "business_unit_id", "business_unit_name", "project_id", "project_name"] } }
@@ -10116,6 +10203,7 @@
           "minItems": 1,
           "description": "API keys for this provider"
         },
+        "local_account_config": { "$ref": "#/$defs/local_account_config" },
         "openai_config": {
           "$ref": "#/$defs/openai_config"
         },

@@ -1,5 +1,7 @@
 # Bifrost AI Gateway
 
+> **maple-qmp fork (`dev-v2.10.0`)**：本分支基于上游 `transports/v2.10.0` 正式版轨道维护，保留本地账号 Provider（`chatgpt`、`codebuddy`、`qwenwork`）与 macOS Homebrew 本地服务打包。本地账号用法见 [local-accounts.mdx](docs/providers/supported-providers/local-accounts.mdx)，Homebrew 安装见 [scripts/homebrew/README.md](scripts/homebrew/README.md)，上游同步与维护手册见 [docs/fork-maintenance.md](docs/fork-maintenance.md)。
+
 <a href="https://trendshift.io/repositories/14529?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-14529" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/14529" alt="maximhq%2Fbifrost | Trendshift" width="250" height="55"/></a>
 
 [![Discord badge](https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white)](https://discord.gg/exN5KAydbU)

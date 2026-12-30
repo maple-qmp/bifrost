@@ -243,6 +243,9 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 	paramsData, overrideOnly := s.withParamsEntryOverrides(paramsData)
 	newResponseTypes := make(map[string][]string, len(paramsData))
 	newParamsIndex := make(map[string][]string, len(paramsData))
+	newListCaps := make(map[string]ListCapabilities, len(paramsData))
+	newCanonicalChatCaps := make(map[string]ListCapabilities)
+	newCanonicalChatCapsKeys := make(map[string]string)
 	rows := make(map[string]parameterRow, len(paramsData))
 	qualified := make(map[string][]string)
 	applied := 0
@@ -312,8 +315,25 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 			newResponseTypes[model] = outputs
 		}
 
-		if supported := extractSupportedParams(&caps); len(supported) > 0 {
+		supported := extractSupportedParams(&caps)
+		if len(supported) > 0 {
 			newParamsIndex[model] = supported
+		}
+
+		if !IsEmptyModelCapabilities(&caps) {
+			lc := buildListCapabilities(&caps, rawData, supported)
+			newListCaps[model] = lc
+			modeLower := strings.ToLower(strings.TrimSpace(lc.Mode))
+			if modeLower == "" || modeLower == "chat" || modeLower == "responses" {
+				baseModel := gjson.GetBytes(rawData, "base_model").String()
+				for _, slug := range canonicalSlugCandidates(model, baseModel) {
+					cur, exists := newCanonicalChatCaps[slug]
+					if !exists || canonicalCapsBeats(lc, model, cur, newCanonicalChatCapsKeys[slug]) {
+						newCanonicalChatCaps[slug] = lc
+						newCanonicalChatCapsKeys[slug] = model
+					}
+				}
+			}
 		}
 
 	}
@@ -349,6 +369,8 @@ func (s *Store) applyModelParameters(paramsData map[string]json.RawMessage) int 
 	s.paramsOverrideOnly = overrideOnly
 	s.parameterRows = rows
 	s.qualifiedParameterKeys = qualified
+	s.listCaps = newListCaps
+	s.canonicalChatCaps = newCanonicalChatCaps
 	s.mu.Unlock()
 
 	// Anything cached against the previous sheet — records and "no such model"

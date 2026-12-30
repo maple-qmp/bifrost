@@ -129,3 +129,19 @@ func TestModelRetrieveUpstreamErrorIsPropagated(t *testing.T) {
 	require.Equal(t, schemas.Ptr(http.StatusNotFound), bifrostErr.StatusCode)
 	require.Contains(t, bifrostErr.Error.Message, "does not exist")
 }
+
+func TestToOpenAIListModelsResponse_SetsListObject(t *testing.T) {
+	t.Parallel()
+
+	resp := ToOpenAIListModelsResponse(&schemas.BifrostListModelsResponse{
+		Data: []schemas.Model{
+			{ID: "deepseek/deepseek-flash", OwnedBy: schemas.Ptr("deepseek"), ContextLength: schemas.Ptr(1048576)},
+		},
+	})
+	require.NotNil(t, resp)
+	require.Equal(t, "list", resp.Object)
+	require.Len(t, resp.Data, 1)
+	require.Equal(t, "model", resp.Data[0].Object)
+	require.Equal(t, "deepseek", resp.Data[0].OwnedBy)
+	require.Equal(t, schemas.Ptr(1048576), resp.Data[0].ContextWindow)
+}

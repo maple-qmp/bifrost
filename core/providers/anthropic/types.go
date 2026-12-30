@@ -2404,7 +2404,7 @@ type AnthropicModel struct {
 	Type           string          `json:"type"`
 	DisplayName    string          `json:"display_name"`
 	Description    string          `json:"description,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
+	CreatedAt      time.Time       `json:"created_at,omitzero"`
 	MaxInputTokens *int            `json:"max_input_tokens,omitempty"`
 	MaxTokens      *int            `json:"max_tokens,omitempty"`
 	Capabilities   json.RawMessage `json:"capabilities,omitempty"`

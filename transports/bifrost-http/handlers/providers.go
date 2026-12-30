@@ -126,6 +126,7 @@ type ProviderResponse struct {
 	RawRequestResponseMode   schemas.RawRequestResponseMode   `json:"raw_request_response_mode"`        // Which requests the raw toggles apply to: "all" or "errors_only"
 	CustomProviderConfig     *schemas.CustomProviderConfig    `json:"custom_provider_config,omitempty"` // Custom provider configuration
 	OpenAIConfig             *schemas.OpenAIConfig            `json:"openai_config,omitempty"`          // OpenAI-specific configuration
+	LocalAccountConfig       *schemas.LocalAccountConfig      `json:"local_account_config,omitempty"`   // Local account credential reference and compatibility settings
 	SafeguardsClassifier     *schemas.SafeguardsClassifier    `json:"safeguards_classifier,omitempty"`
 	PromptCache              *schemas.PromptCacheConfig       `json:"prompt_cache,omitempty"`         // Prompt-cache breakpoint injection
 	InjectedTools            []schemas.InjectedTool           `json:"injected_tools,omitempty"`       // MCP tools injected and auto-executed server side
@@ -187,6 +188,7 @@ type providerCreatePayload struct {
 	RawRequestResponseMode   *schemas.RawRequestResponseMode   `json:"raw_request_response_mode,omitempty"`
 	CustomProviderConfig     *schemas.CustomProviderConfig     `json:"custom_provider_config,omitempty"`
 	OpenAIConfig             *schemas.OpenAIConfig             `json:"openai_config,omitempty"` // OpenAI-specific configuration
+	LocalAccountConfig       *schemas.LocalAccountConfig       `json:"local_account_config,omitempty"`
 	SafeguardsClassifier     *schemas.SafeguardsClassifier     `json:"safeguards_classifier,omitempty"`
 	PromptCache              *schemas.PromptCacheConfig        `json:"prompt_cache,omitempty"`         // Prompt-cache breakpoint injection
 	InjectedTools            []schemas.InjectedTool            `json:"injected_tools,omitempty"`       // MCP tools injected and auto-executed server side
@@ -205,6 +207,7 @@ type providerUpdatePayload struct {
 	RawRequestResponseMode   *schemas.RawRequestResponseMode  `json:"raw_request_response_mode,omitempty"`
 	CustomProviderConfig     *schemas.CustomProviderConfig    `json:"custom_provider_config,omitempty"`
 	OpenAIConfig             *schemas.OpenAIConfig            `json:"openai_config,omitempty"` // OpenAI-specific configuration
+	LocalAccountConfig       *schemas.LocalAccountConfig      `json:"local_account_config,omitempty"`
 	SafeguardsClassifier     *schemas.SafeguardsClassifier    `json:"safeguards_classifier,omitempty"`
 	PromptCache              *schemas.PromptCacheConfig       `json:"prompt_cache,omitempty"`         // Prompt-cache breakpoint injection
 	InjectedTools            []schemas.InjectedTool           `json:"injected_tools,omitempty"`       // MCP tools injected and auto-executed server side
@@ -252,6 +255,9 @@ func applyProviderConfigUpdates(config *configstore.ProviderConfig, payload *pro
 	if carried("openai_config") {
 		config.OpenAIConfig = payload.OpenAIConfig
 	}
+	if carried("local_account_config") {
+		config.LocalAccountConfig = payload.LocalAccountConfig
+	}
 	if carried("safeguards_classifier") {
 		config.SafeguardsClassifier = payload.SafeguardsClassifier
 	}
@@ -271,6 +277,20 @@ func applyProviderConfigUpdates(config *configstore.ProviderConfig, payload *pro
 
 // RegisterRoutes registers all provider management routes
 func (h *ProviderHandler) RegisterRoutes(r *router.Router, middlewares ...schemas.BifrostHTTPMiddleware) {
+	// Local account operations use the same management middleware as provider CRUD.
+	r.GET("/api/providers/{provider}/account", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/connect", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/login", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/login/poll", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/callback", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/import", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/detect", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/credits", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/checkin", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/models/probe", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/fingerprint/rotate", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.POST("/api/providers/{provider}/account/wasm/check", lib.ChainMiddlewares(h.providerAccount, middlewares...))
+	r.DELETE("/api/providers/{provider}/account", lib.ChainMiddlewares(h.providerAccount, middlewares...))
 	// Provider CRUD operations
 	r.GET("/api/providers", lib.ChainMiddlewares(h.listProviders, middlewares...))
 	r.GET("/api/providers/{provider}", lib.ChainMiddlewares(h.getProvider, middlewares...))
@@ -420,6 +440,11 @@ func (h *ProviderHandler) addProvider(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, "Missing provider")
 		return
 	}
+	// Account providers can only be configured from the local management UI.
+	if schemas.IsLocalAccountProvider(payload.Provider) && !localAccountRequest(ctx) {
+		SendError(ctx, 403, "Local account providers must be configured on this computer")
+		return
+	}
 	if payload.RawRequestResponseMode != nil && !payload.RawRequestResponseMode.IsValid() {
 		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid raw_request_response_mode %q: must be \"all\" or \"errors_only\"", *payload.RawRequestResponseMode))
 		return
@@ -510,6 +535,7 @@ func (h *ProviderHandler) addProvider(ctx *fasthttp.RequestCtx) {
 		RawRequestResponseMode:   rawRequestResponseModeOrDefault(payload.RawRequestResponseMode),
 		CustomProviderConfig:     payload.CustomProviderConfig,
 		OpenAIConfig:             payload.OpenAIConfig,
+		LocalAccountConfig:       payload.LocalAccountConfig,
 		SafeguardsClassifier:     payload.SafeguardsClassifier,
 		PromptCache:              payload.PromptCache,
 		InjectedTools:            payload.InjectedTools,
@@ -527,6 +553,10 @@ func (h *ProviderHandler) addProvider(ctx *fasthttp.RequestCtx) {
 	// The config-file path validates prompt_cache against config.schema.json; this is the
 	// same contract on the API path, so a TTL the file would reject cannot be stored here
 	// and then rejected by the provider at request time instead.
+	if err := schemas.ValidateLocalAccountConfig(config.LocalAccountConfig); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid local account config: %v", err))
+		return
+	}
 	if !payload.SafeguardsClassifier.Valid() {
 		SendError(ctx, fasthttp.StatusBadRequest, "classifier and reviewer each require a provider and model")
 		return
@@ -616,6 +646,10 @@ func (h *ProviderHandler) updateProvider(ctx *fasthttp.RequestCtx) {
 		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid provider: %v", err))
 		return
 	}
+	if h.isNativeAccountProvider(provider) && !localAccountRequest(ctx) {
+		SendError(ctx, 403, "Local account providers must be configured on this computer")
+		return
+	}
 
 	payload := struct {
 		Keys []schemas.Key `json:"keys"` // API keys for the provider
@@ -688,6 +722,7 @@ func (h *ProviderHandler) updateProvider(ctx *fasthttp.RequestCtx) {
 		ProxyConfig:              oldConfigRaw.ProxyConfig,
 		CustomProviderConfig:     oldConfigRaw.CustomProviderConfig,
 		OpenAIConfig:             oldConfigRaw.OpenAIConfig,
+		LocalAccountConfig:       oldConfigRaw.LocalAccountConfig,
 		SafeguardsClassifier:     oldConfigRaw.SafeguardsClassifier,
 		PromptCache:              oldConfigRaw.PromptCache,
 		InjectedTools:            oldConfigRaw.InjectedTools,
@@ -719,6 +754,10 @@ func (h *ProviderHandler) updateProvider(ctx *fasthttp.RequestCtx) {
 	prospective.CustomProviderConfig = payload.CustomProviderConfig
 	if err := lib.ValidateCustomProviderUpdate(prospective, *oldConfigRaw, provider); err != nil {
 		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid custom provider config: %v", err))
+		return
+	}
+	if err := schemas.ValidateLocalAccountConfig(payload.LocalAccountConfig); err != nil {
+		SendError(ctx, fasthttp.StatusBadRequest, fmt.Sprintf("Invalid local account config: %v", err))
 		return
 	}
 	if !payload.SafeguardsClassifier.Valid() {
@@ -1774,6 +1813,7 @@ func (h *ProviderHandler) getProviderResponseFromConfig(provider schemas.ModelPr
 		RawRequestResponseMode:   rawRequestResponseModeOrDefault(&config.RawRequestResponseMode),
 		CustomProviderConfig:     config.CustomProviderConfig,
 		OpenAIConfig:             config.OpenAIConfig,
+		LocalAccountConfig:       config.LocalAccountConfig,
 		SafeguardsClassifier:     config.SafeguardsClassifier,
 		PromptCache:              config.PromptCache,
 		InjectedTools:            config.InjectedTools,

@@ -758,6 +758,8 @@ ProviderResponse:
       description: Which requests the raw request/response toggles apply to. errors_only limits them to requests that reached the provider and failed; a request that asks for raw data through a per-request override still receives it on success
     custom_provider_config:
       $ref: '#/CustomProviderConfig'
+    local_account_config:
+      $ref: '#/LocalAccountConfig'
     openai_config:
       $ref: '#/OpenAIConfig'
     prompt_cache:
@@ -818,6 +820,8 @@ AddProviderRequest:
       description: Which requests the raw request/response toggles apply to. errors_only limits them to requests that reached the provider and failed; a request that asks for raw data through a per-request override still receives it on success
     custom_provider_config:
       $ref: '#/CustomProviderConfig'
+    local_account_config:
+      $ref: '#/LocalAccountConfig'
     openai_config:
       $ref: '#/OpenAIConfig'
     prompt_cache:
@@ -940,6 +944,8 @@ UpdateProviderRequest:
       oneOf:
         - $ref: '#/CustomProviderConfig'
         - type: 'null'
+    local_account_config:
+      $ref: '#/LocalAccountConfig'
     openai_config:
       description: Send null to remove the OpenAI-specific configuration.
       oneOf:
@@ -1119,6 +1125,36 @@ ListModelDetailsResponse:
         $ref: '#/ModelDetailsResponse'
     total:
       type: integer
+
+LocalAccountConfig:
+  type: object
+  additionalProperties: false
+  properties:
+    credential_file:
+      type: string
+      description: Local credential file. CodeBuddy discovers desktop credentials when omitted.
+    prompt_compat:
+      type: boolean
+      default: true
+      description: Apply CodeBuddy system prompt compatibility rules.
+
+LocalAccountStatus:
+  type: object
+  required: [connected]
+  properties:
+    connected:
+      type: boolean
+    identity:
+      type: string
+      description: Opaque account identifier, never a credential.
+    expires_at:
+      type: integer
+      description: Access-token expiration as Unix milliseconds.
+    login_state:
+      type: string
+      enum: [pending, exchanging, completed, failed, expired]
+    error:
+      type: string
 
 DatasheetOverride:
   type: object

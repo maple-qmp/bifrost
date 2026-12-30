@@ -723,6 +723,7 @@ export interface ModelProviderConfig {
 	raw_request_response_mode?: RawRequestResponseMode;
 	custom_provider_config?: CustomProviderConfig;
 	openai_config?: OpenAIConfig;
+	local_account_config?: LocalAccountConfig;
 	safeguards_classifier?: SafeguardsClassifier | null;
 	prompt_cache?: PromptCacheConfig;
 	injected_tools?: InjectedTool[] | null;
@@ -758,6 +759,7 @@ export interface AddProviderRequest {
 	raw_request_response_mode?: RawRequestResponseMode;
 	custom_provider_config?: CustomProviderConfig;
 	openai_config?: OpenAIConfig;
+	local_account_config?: LocalAccountConfig;
 	safeguards_classifier?: SafeguardsClassifier | null;
 	prompt_cache?: PromptCacheConfig;
 	injected_tools?: InjectedTool[] | null;
@@ -777,6 +779,7 @@ export interface UpdateProviderRequest {
 	raw_request_response_mode?: RawRequestResponseMode;
 	custom_provider_config?: CustomProviderConfig;
 	openai_config?: OpenAIConfig;
+	local_account_config?: LocalAccountConfig;
 	safeguards_classifier?: SafeguardsClassifier | null;
 	prompt_cache?: PromptCacheConfig;
 	injected_tools?: InjectedTool[] | null;
@@ -1148,6 +1151,22 @@ export interface ProviderFormData {
 
 // Status types
 export type ProviderStatus = "active" | "error" | "deleted";
+
+export interface LocalAccountConfig {
+	credential_file?: string;
+	prompt_compat?: boolean;
+	auto_checkin?: boolean;
+	checkin_time?: string;
+	wasm_path?: string;
+	wasm_pool_size?: number;
+	client_version?: string;
+	release_version?: string;
+	origin?: string;
+	model_cooldown_seconds?: number;
+}
+
+export const isLocalAccountProvider = (provider: string): boolean =>
+	provider === "chatgpt" || provider === "codebuddy" || provider === "qwenwork";
 
 // Client gateway telemetry forwarding. Endpoints and header values come back from
 // the API as SecretVar objects and are sent as plain strings ("env.X" for a reference).

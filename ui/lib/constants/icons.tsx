@@ -1,5 +1,6 @@
 import { Database, Landmark, Link2, Network, Shuffle, Workflow } from "lucide-react";
 import { useTheme } from "next-themes";
+import type { ReactElement } from "react";
 import { cn } from "../utils";
 import { withBasePath } from "@/lib/utils/basePath";
 
@@ -452,6 +453,68 @@ export const ProviderIcons = {
 		);
 	},
 
+	chatgpt: (props: IconProps): ReactElement => <ProviderIcons.openai {...props} />,
+	codebuddy: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+				aria-label="CodeBuddy"
+			>
+				<title>CodeBuddy</title>
+				<path
+					d="M9.6 6H6.5A3.3 3.3 0 0 0 3.2 9.3V14.7A3.3 3.3 0 0 0 6.5 18H9.6"
+					stroke="currentColor"
+					strokeWidth="2.2"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+				<path
+					d="M13.4 12H17.4A3 3 0 0 0 17.4 6H13.4V18H17.8A3 3 0 0 0 17.8 12H13.4"
+					stroke="currentColor"
+					strokeWidth="2.2"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+			</svg>
+		);
+	},
+	qwenwork: ({ size = "md", className = "" }: IconProps) => {
+		const resolvedSize = resolveSize(size);
+		return (
+			<svg
+				width={resolvedSize}
+				height={resolvedSize}
+				viewBox="0 0 24 24"
+				fill="none"
+				xmlns="http://www.w3.org/2000/svg"
+				className={className}
+				aria-label="QwenWork"
+			>
+				<title>QwenWork</title>
+				<path
+					d="M5.6 6A3.2 3.2 0 0 1 8.8 9.2V13.8A3.2 3.2 0 0 1 2.4 13.8V9.2A3.2 3.2 0 0 1 5.6 6Z"
+					stroke="currentColor"
+					strokeWidth="2.2"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+				<path d="M6.8 14.8L9.1 18" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+				<path
+					d="M12.2 6L14.55 18L16.9 10.5L19.25 18L21.6 6"
+					stroke="currentColor"
+					strokeWidth="2.2"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+			</svg>
+		);
+	},
 	"opencode-go": ({ size = "md", className = "" }: IconProps) => {
 		const resolvedSize = resolveSize(size);
 

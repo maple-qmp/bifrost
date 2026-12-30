@@ -1,6 +1,7 @@
 package lib
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/maximhq/bifrost/core/schemas"
 	"github.com/maximhq/bifrost/framework/configstore"
 	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
+	"github.com/maximhq/bifrost/framework/encrypt"
+	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
 )
 
@@ -400,4 +403,43 @@ func TestGetConfigForProvider_UnreadableGlobalProxyFailsClosed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetConfigForProvider_QwenWorkInjectsDataDirAndCipher(t *testing.T) {
+	dir := t.TempDir()
+	store := &Config{
+		configPath: filepath.Join(dir, "config.json"),
+		Providers: map[schemas.ModelProvider]configstore.ProviderConfig{
+			schemas.QwenWork: {
+				LocalAccountConfig: &schemas.LocalAccountConfig{
+					Origin:               "prod",
+					ModelCooldownSeconds: 45,
+				},
+			},
+		},
+	}
+
+	t.Cleanup(func() {
+		encrypt.Init("", &testLogger{})
+	})
+
+	encrypt.Init("", &testLogger{})
+	cfgNoKey, err := NewBaseAccount(store).GetConfigForProvider(schemas.QwenWork)
+	require.NoError(t, err)
+	require.NotNil(t, cfgNoKey.LocalAccountConfig)
+	require.Equal(t, dir, cfgNoKey.LocalAccountConfig.DataDir)
+	require.Nil(t, cfgNoKey.LocalAccountConfig.CredentialCipher)
+
+	encrypt.Init("test-encryption-passphrase-at-least-16-bytes", &testLogger{})
+	cfgEnc, err := NewBaseAccount(store).GetConfigForProvider(schemas.QwenWork)
+	require.NoError(t, err)
+	require.NotNil(t, cfgEnc.LocalAccountConfig)
+	require.NotNil(t, cfgEnc.LocalAccountConfig.CredentialCipher)
+
+	ct, err := cfgEnc.LocalAccountConfig.CredentialCipher.Encrypt(`{"access_token":"secret"}`)
+	require.NoError(t, err)
+	require.NotContains(t, ct, "secret")
+	pt, err := cfgEnc.LocalAccountConfig.CredentialCipher.Decrypt(ct)
+	require.NoError(t, err)
+	require.Equal(t, `{"access_token":"secret"}`, pt)
 }

@@ -203,6 +203,9 @@ func (s *Store) CalculateCostForUsage(usage *schemas.BifrostLLMUsage, routingInf
 //     (usage.Estimation, filled by core/streamusage only where the provider
 //     reported nothing) are priced exactly like reported ones.
 func (s *Store) CalculateCostBreakdownForUsage(usage *schemas.BifrostLLMUsage, routingInfo schemas.RoutingInfo, requestType schemas.RequestType, scopes *LookupScopes) *schemas.BifrostCost {
+	if routingInfo.Provider == schemas.ChatGPT {
+		return nil
+	}
 	if usage == nil {
 		return nil
 	}
@@ -543,6 +546,9 @@ func (s *Store) calculateBaseCost(result *schemas.BifrostResponse, scopes Lookup
 		if r := extraFields.ResolvedModelUsed; r != "" && r != extraFields.OriginalModelRequested {
 			routingInfo.ResolvedKeyAlias = &schemas.ResolvedKeyAlias{ModelID: r}
 		}
+	}
+	if routingInfo.Provider == schemas.ChatGPT {
+		return nil
 	}
 	requestType := extraFields.RequestType
 	if extraFields.PricingRequestType != "" {

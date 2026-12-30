@@ -596,6 +596,19 @@
       "value": "replace-me-global-batch-deployment",
       "type": "string"
     }
+  ,
+    {
+      "key": "chatgptModel",
+      "value": "",
+      "type": "string",
+      "description": "Set to a model available to the connected ChatGPT plan account."
+    },
+    {
+      "key": "codebuddyModel",
+      "value": "",
+      "type": "string",
+      "description": "Set to a model available to the connected CodeBuddy desktop account."
+    }
   ],
   "item": [
     {
@@ -401619,6 +401632,991 @@
             }
           },
           "response": []
+        }
+      ]
+    }
+  ,
+    {
+      "name": "265. Local account providers (local account)",
+      "description": "Native ChatGPT plan and CodeBuddy desktop accounts: all three ingress protocols, streaming and unary. Connect accounts locally first; set chatgptModel and codebuddyModel to available models. Manual live execution only; unexpected failures are not skipped.",
+      "item": [
+        {
+          "name": "chatgpt local account reconnect pending status",
+          "description": "Run against an isolated loopback profile with the ChatGPT provider enabled and accounts/chatgpt.disconnected set to true before startup. Port 1455 must be free. Starts a login session that expires automatically after five minutes.",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/api/providers/chatgpt/account/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('login started', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.sendRequest(pm.variables.get('baseUrl') + '/api/providers/chatgpt/account', function (err, response) {",
+                  "  pm.test('disconnected account reports its pending login', function () {",
+                  "    pm.expect(err).to.not.exist;",
+                  "    pm.expect(response.code, response.text()).to.equal(200);",
+                  "    var status = response.json();",
+                  "    pm.expect(status.connected, response.text()).to.equal(false);",
+                  "    pm.expect(status.login_state, response.text()).to.equal('pending');",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "chatgpt local account chat nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/chat/completions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "chat",
+                "completions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"chatgpt/{{chatgptModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"choices\"); pm.expect(JSON.stringify(data[\"choices\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "chatgpt local account chat stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/chat/completions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "chat",
+                "completions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"chatgpt/{{chatgptModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"stream\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"[DONE]\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "chatgpt local account responses nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"chatgpt/{{chatgptModel}}\",\n  \"input\": \"Reply exactly OK.\",\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"output\"); pm.expect(JSON.stringify(data[\"output\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "chatgpt local account responses stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"chatgpt/{{chatgptModel}}\",\n  \"input\": \"Reply exactly OK.\",\n  \"stream\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"response.completed\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "chatgpt local account messages nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"chatgpt/{{chatgptModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"max_tokens\": 32,\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"content\"); pm.expect(JSON.stringify(data[\"content\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "chatgpt local account messages stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"chatgpt/{{chatgptModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"max_tokens\": 32,\n  \"stream\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"message_stop\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy local account chat nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/chat/completions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "chat",
+                "completions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"choices\"); pm.expect(JSON.stringify(data[\"choices\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy local account chat stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/chat/completions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "chat",
+                "completions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"stream\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"[DONE]\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy local account responses nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"input\": \"Reply exactly OK.\",\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"output\"); pm.expect(JSON.stringify(data[\"output\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy local account responses stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"input\": \"Reply exactly OK.\",\n  \"stream\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"response.completed\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy local account messages nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"max_tokens\": 32,\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"content\"); pm.expect(JSON.stringify(data[\"content\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy local account messages stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"max_tokens\": 32,\n  \"stream\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"message_stop\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "266. CodeBuddy DeepSeek Harness prompt compatibility (deepseek harness prompt)",
+      "description": "Manual live check for the supplied DeepSeek Harness system prompt shape. The exact opening identity line is removed, later DeepSeek words are masked, and the same-line Web GUI quote phrase is changed on the final CodeBuddy request. Covers chat, Responses, and Anthropic Messages ingress, streaming and unary. Go mock tests pin exact upstream bytes; unexpected live errors must fail.",
+      "item": [
+        {
+          "name": "codebuddy deepseek harness prompt chat nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/chat/completions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "chat",
+                "completions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an AI agent powered by DeepSeek Harness.\\n\\nYou are a coding agent powered by the deepseek-v4.1-flash model.\\n\\nYou are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. When the user refers to \\\"this page\\\", \\\"this GUI\\\", or \\\"this app\\\" without naming another target, they mean this GUI.\\n\\nThis is a public integration test. Reply exactly OK to the next message.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"stream\": false\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"choices\"); pm.expect(JSON.stringify(data[\"choices\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy deepseek harness prompt chat stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/chat/completions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "chat",
+                "completions"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an AI agent powered by DeepSeek Harness.\\n\\nYou are a coding agent powered by the deepseek-v4.1-flash model.\\n\\nYou are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. When the user refers to \\\"this page\\\", \\\"this GUI\\\", or \\\"this app\\\" without naming another target, they mean this GUI.\\n\\nThis is a public integration test. Reply exactly OK to the next message.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"stream\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"[DONE]\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy deepseek harness prompt responses nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"input\": \"Reply exactly OK.\",\n  \"stream\": false,\n  \"instructions\": \"You are an AI agent powered by DeepSeek Harness.\\n\\nYou are a coding agent powered by the deepseek-v4.1-flash model.\\n\\nYou are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. When the user refers to \\\"this page\\\", \\\"this GUI\\\", or \\\"this app\\\" without naming another target, they mean this GUI.\\n\\nThis is a public integration test. Reply exactly OK to the next message.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"output\"); pm.expect(JSON.stringify(data[\"output\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy deepseek harness prompt responses stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"input\": \"Reply exactly OK.\",\n  \"stream\": true,\n  \"instructions\": \"You are an AI agent powered by DeepSeek Harness.\\n\\nYou are a coding agent powered by the deepseek-v4.1-flash model.\\n\\nYou are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. When the user refers to \\\"this page\\\", \\\"this GUI\\\", or \\\"this app\\\" without naming another target, they mean this GUI.\\n\\nThis is a public integration test. Reply exactly OK to the next message.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"response.completed\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy deepseek harness prompt messages nonstream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"max_tokens\": 32,\n  \"stream\": false,\n  \"system\": \"You are an AI agent powered by DeepSeek Harness.\\n\\nYou are a coding agent powered by the deepseek-v4.1-flash model.\\n\\nYou are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. When the user refers to \\\"this page\\\", \\\"this GUI\\\", or \\\"this app\\\" without naming another target, they mean this GUI.\\n\\nThis is a public integration test. Reply exactly OK to the next message.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account response contains output', function () { var data = pm.response.json(); pm.expect(data).to.have.property(\"content\"); pm.expect(JSON.stringify(data[\"content\"]), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy deepseek harness prompt messages stream",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/{{codebuddyModel}}\",\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Reply exactly OK.\"\n    }\n  ],\n  \"max_tokens\": 32,\n  \"stream\": true,\n  \"system\": \"You are an AI agent powered by DeepSeek Harness.\\n\\nYou are a coding agent powered by the deepseek-v4.1-flash model.\\n\\nYou are interacting with the user through the DeepSeek Harness Web GUI whose URL the runtime context names. When the user refers to \\\"this page\\\", \\\"this GUI\\\", or \\\"this app\\\" without naming another target, they mean this GUI.\\n\\nThis is a public integration test. Reply exactly OK to the next message.\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('local account status is 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('local account stream completes', function () { pm.expect(pm.response.text(), pm.response.text()).to.include(\"message_stop\"); });",
+                  "pm.test('local account stream has text', function () { pm.expect(pm.response.text(), pm.response.text()).to.include('OK'); });"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "267. codebuddy tool stream empty finish reason",
+      "description": "Regression: CodeBuddy step-5-preview emits finish_reason=\"\" on live chat deltas. Chat-to-Responses conversion must not emit terminal events until a non-empty finish reason arrives. Pin complete tool JSON and block lifecycle on Anthropic Messages and neutral Responses ingress. No shell command is executed by these tests. Go mocks deterministically cover the upstream empty-finish shape.",
+      "item": [
+        {
+          "name": "codebuddy tool stream empty finish reason step-5-preview /anthropic/v1/messages",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "anthropic-version",
+                "value": "2023-06-01"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/anthropic/v1/messages",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "anthropic",
+                "v1",
+                "messages"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/step-5-preview\",\n  \"max_tokens\": 256,\n  \"stream\": true,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"Call Bash exactly once with command echo hello and description Print greeting. Do not execute anything yourself.\"\n    }\n  ],\n  \"tools\": [\n    {\n      \"name\": \"Bash\",\n      \"description\": \"Describe a shell command; this diagnostic does not execute it.\",\n      \"input_schema\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"command\": {\n            \"type\": \"string\"\n          },\n          \"description\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"command\",\n          \"description\"\n        ]\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('tool stream remains open until arguments complete', function () {",
+                  "var body = pm.response.text(), events = [];",
+                  "body.split(/\\r?\\n/).forEach(function (line) { if (line.indexOf('data: ') === 0 && line.slice(6) !== '[DONE]') events.push(JSON.parse(line.slice(6))); });",
+                  "pm.expect(events.length, body).to.be.above(0);",
+                  "var open = {}, args = {}, starts = 0, stops = 0, complete = 0;",
+                  "events.forEach(function (e) {",
+                  "pm.expect(e.type, body).not.to.equal('error');",
+                  "if (e.type === 'content_block_start' && e.content_block.type === 'tool_use') { pm.expect(open[e.index], body).not.to.equal(true); open[e.index] = true; args[e.index] = ''; starts++; }",
+                  "if (e.type === 'content_block_delta' && e.delta.type === 'input_json_delta') { pm.expect(open[e.index], body).to.equal(true); args[e.index] += e.delta.partial_json; }",
+                  "if (e.type === 'content_block_stop' && Object.prototype.hasOwnProperty.call(args, e.index)) { pm.expect(open[e.index], body).to.equal(true); open[e.index] = false; JSON.parse(args[e.index]); stops++; }",
+                  "if (e.type === 'message_stop') complete++;",
+                  "});",
+                  "pm.expect(starts, body).to.equal(1); pm.expect(stops, body).to.equal(1); pm.expect(complete, body).to.equal(1);",
+                  "Object.keys(args).forEach(function (id) { pm.expect(open[id], body).to.equal(false); var input = JSON.parse(args[id]); pm.expect(input.command, body).to.equal('echo hello'); pm.expect(input.description, body).to.equal('Print greeting'); });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "codebuddy tool stream empty finish reason step-5-preview /v1/responses",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/v1/responses",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "v1",
+                "responses"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"model\": \"codebuddy/step-5-preview\",\n  \"max_output_tokens\": 256,\n  \"stream\": true,\n  \"input\": \"Call Bash exactly once with command echo hello and description Print greeting. Do not execute anything yourself.\",\n  \"tools\": [\n    {\n      \"type\": \"function\",\n      \"name\": \"Bash\",\n      \"description\": \"Describe a shell command; this diagnostic does not execute it.\",\n      \"parameters\": {\n        \"type\": \"object\",\n        \"properties\": {\n          \"command\": {\n            \"type\": \"string\"\n          },\n          \"description\": {\n            \"type\": \"string\"\n          }\n        },\n        \"required\": [\n          \"command\",\n          \"description\"\n        ]\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', function () { pm.expect(pm.response.code, pm.response.text()).to.equal(200); });",
+                  "pm.test('tool stream remains open until arguments complete', function () {",
+                  "var body = pm.response.text(), events = [];",
+                  "body.split(/\\r?\\n/).forEach(function (line) { if (line.indexOf('data: ') === 0 && line.slice(6) !== '[DONE]') events.push(JSON.parse(line.slice(6))); });",
+                  "pm.expect(events.length, body).to.be.above(0);",
+                  "var open = {}, args = {}, starts = 0, stops = 0, complete = 0;",
+                  "events.forEach(function (e) {",
+                  "pm.expect(e.type, body).not.to.equal('error');",
+                  "if (e.type === 'response.output_item.added' && e.item.type === 'function_call') { pm.expect(open[e.item.id], body).not.to.equal(true); open[e.item.id] = true; args[e.item.id] = e.item.arguments || ''; starts++; }",
+                  "if (e.type === 'response.function_call_arguments.delta') { pm.expect(open[e.item_id], body).to.equal(true); args[e.item_id] += e.delta; }",
+                  "if (e.type === 'response.output_item.done' && e.item.type === 'function_call') { pm.expect(open[e.item.id], body).to.equal(true); pm.expect(e.item.arguments, body).to.equal(args[e.item.id]); JSON.parse(args[e.item.id]); open[e.item.id] = false; stops++; }",
+                  "if (e.type === 'response.completed') complete++;",
+                  "});",
+                  "pm.expect(starts, body).to.equal(1); pm.expect(stops, body).to.equal(1); pm.expect(complete, body).to.equal(1);",
+                  "Object.keys(args).forEach(function (id) { pm.expect(open[id], body).to.equal(false); var input = JSON.parse(args[id]); pm.expect(input.command, body).to.equal('echo hello'); pm.expect(input.description, body).to.equal('Print greeting'); });",
+                  "});"
+                ]
+              }
+            }
+          ]
         }
       ]
     }
