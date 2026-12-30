@@ -2876,7 +2876,7 @@ func (s *Store) getBasePricing(model, provider string, requestType schemas.Reque
 	}
 
 	pricing, ok := s.pricingData[makeKeyNormalized(model, provider, mode)]
-	if ok {
+	if ok && !isMetadataOnlyCanonicalRow(provider, pricing) {
 		return &pricing, true
 	}
 
@@ -2959,7 +2959,7 @@ func (s *Store) getBasePricing(model, provider string, requestType schemas.Reque
 	if hasFallbackMode {
 		s.logger.Debug("primary lookup failed, trying the same model in %s mode", fallbackMode)
 		pricing, ok = s.pricingData[makeKeyNormalized(model, provider, fallbackMode)]
-		if ok {
+		if ok && !isMetadataOnlyCanonicalRow(provider, pricing) {
 			return &pricing, true
 		}
 	}
@@ -3019,6 +3019,12 @@ func (s *Store) getBasePricing(model, provider string, requestType schemas.Reque
 			if ok {
 				return &pricing, true
 			}
+		}
+	}
+
+	if IsCanonicalPricingFallbackProvider(provider) && (hasFallbackMode || requestType == schemas.TextCompletionRequest) {
+		if pricing, ok := s.canonicalChatPricingRowUnsafe(model); ok {
+			return pricing, true
 		}
 	}
 

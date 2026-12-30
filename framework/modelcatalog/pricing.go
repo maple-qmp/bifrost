@@ -18,6 +18,10 @@ type (
 	VideoCostDetails       = datasheet.VideoCostDetails
 )
 
+// IsCanonicalPricingFallbackProvider reports whether provider is an aggregator
+// without its own datasheet rows that falls back to canonical reference pricing.
+var IsCanonicalPricingFallbackProvider = datasheet.IsCanonicalPricingFallbackProvider
+
 // GetModelCapabilityEntryForModel returns capability metadata for a
 // (model, provider) pair. Alias lookups try the canonical model name, wire
 // model ID, and original alias key in that order. Within each model, chat,
@@ -33,7 +37,24 @@ func (mc *ModelCatalog) GetModelCapabilityEntryForModel(model string, provider s
 			return entry
 		}
 	}
-	return mc.datasheet.GetCapabilityEntry(model, provider)
+	entry := mc.datasheet.GetCapabilityEntry(model, provider)
+	if datasheet.IsCanonicalPricingFallbackProvider(string(provider)) &&
+		(entry == nil || datasheet.IsMetadataOnlyCanonicalEntry(entry)) {
+		if canon, _ := mc.datasheet.GetCanonicalChatMetadata(model); canon != nil {
+			canon.IsDeprecated = false
+			if datasheet.IsCanonicalPricingExcluded(model) || !datasheet.HasEffectiveCanonicalPricingEntry(canon) {
+				canon.InputCostPerToken = nil
+				canon.OutputCostPerToken = nil
+				canon.CacheCreationInputTokenCost = nil
+				canon.CacheReadInputTokenCost = nil
+			}
+			if entry != nil && len(entry.AdditionalAttributes) > 0 {
+				canon.AdditionalAttributes = entry.AdditionalAttributes
+			}
+			return canon
+		}
+	}
+	return entry
 }
 
 // GetMaxOutputTokens returns the datasheet max_output_tokens for a

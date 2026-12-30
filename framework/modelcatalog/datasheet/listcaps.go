@@ -132,17 +132,56 @@ func (s *Store) GetListCapabilities(model string, provider schemas.ModelProvider
 	return nil
 }
 
-// GetCanonicalChatMetadata returns non-pricing canonical chat metadata (pricing
-// row limits/base name and capability flags) keyed by bare model slug for
-// aggregator providers such as codebuddy and qwenwork. Generic tier/router
-// identifiers are never cross-matched.
-func (s *Store) GetCanonicalChatMetadata(model string) (*Entry, *ListCapabilities) {
-	if s == nil || model == "" {
-		return nil, nil
+// IsCanonicalPricingFallbackProvider reports whether provider is an aggregator
+// without its own datasheet rows that should fall back to canonical chat
+// metadata and reference pricing when no exact row or override matches.
+func IsCanonicalPricingFallbackProvider(provider string) bool {
+	return provider == string(schemas.CodeBuddy) || provider == string(schemas.QwenWork)
+}
+
+// IsCanonicalPricingExcluded reports whether model is a generic router slug or
+// explicitly free alias that must not inherit canonical reference pricing.
+func IsCanonicalPricingExcluded(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	return isGenericCanonicalSlug(lower) || freeOnlyCanonicalPricingSlugs[lower]
+}
+
+// HasEffectiveCanonicalPricingEntry reports whether entry carries a positive
+// per-token input or output price suitable for reference pricing backfill.
+func HasEffectiveCanonicalPricingEntry(entry *Entry) bool {
+	if entry == nil {
+		return false
 	}
+	return (entry.InputCostPerToken != nil && *entry.InputCostPerToken > 0) ||
+		(entry.OutputCostPerToken != nil && *entry.OutputCostPerToken > 0)
+}
+
+// IsMetadataOnlyCanonicalEntry reports whether entry is an attributes-only
+// anchor row (no prices, limits, architecture, or deprecation flag).
+func IsMetadataOnlyCanonicalEntry(entry *Entry) bool {
+	return entry != nil &&
+		!HasEffectiveCanonicalPricingEntry(entry) &&
+		entry.ContextLength == nil &&
+		entry.MaxInputTokens == nil &&
+		entry.MaxOutputTokens == nil &&
+		entry.Architecture == nil &&
+		!entry.IsDeprecated
+}
+
+func isMetadataOnlyCanonicalRow(provider string, row configstoreTables.TableModelPricing) bool {
+	return IsCanonicalPricingFallbackProvider(provider) &&
+		!hasEffectiveCanonicalPricing(row) &&
+		row.ContextLength == nil &&
+		row.MaxInputTokens == nil &&
+		row.MaxOutputTokens == nil &&
+		row.Architecture == nil &&
+		!row.IsDeprecated
+}
+
+func (s *Store) canonicalCandidatesUnsafe(model string) []string {
 	lower := strings.ToLower(strings.TrimSpace(model))
 	if isGenericCanonicalSlug(lower) {
-		return nil, nil
+		return nil
 	}
 	candidates := make([]string, 0, 4)
 	addCandidate := func(c string) {
@@ -156,12 +195,39 @@ func (s *Store) GetCanonicalChatMetadata(model string) (*Entry, *ListCapabilitie
 	for _, alias := range canonicalModelAliases[lower] {
 		addCandidate(alias)
 	}
-	if base := strings.ToLower(strings.TrimSpace(s.BaseModelName(model))); base != "" && base != lower && !isTooBroadBaseModel(base) {
+	if base := strings.ToLower(strings.TrimSpace(s.baseModelNameUnsafe(model))); base != "" && base != lower && !isTooBroadBaseModel(base) {
 		addCandidate(base)
 	}
+	return candidates
+}
 
+// canonicalChatPricingRowUnsafe resolves a positive-priced canonical chat
+// pricing row for model. Caller must hold s.mu.RLock.
+func (s *Store) canonicalChatPricingRowUnsafe(model string) (*configstoreTables.TableModelPricing, bool) {
+	if s == nil || model == "" || IsCanonicalPricingExcluded(model) {
+		return nil, false
+	}
+	for _, slug := range s.canonicalCandidatesUnsafe(model) {
+		if row, ok := s.canonicalChatPricing[slug]; ok && hasEffectiveCanonicalPricing(row) {
+			return &row, true
+		}
+	}
+	return nil, false
+}
+
+// GetCanonicalChatMetadata returns canonical chat metadata (pricing row and
+// capability flags) keyed by bare model slug for aggregator providers such as
+// codebuddy and qwenwork. Generic tier/router identifiers are never cross-matched.
+func (s *Store) GetCanonicalChatMetadata(model string) (*Entry, *ListCapabilities) {
+	if s == nil || model == "" {
+		return nil, nil
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	candidates := s.canonicalCandidatesUnsafe(model)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
 	var entry *Entry
 	for _, slug := range candidates {
 		if row, ok := s.canonicalChatPricing[slug]; ok {
@@ -224,9 +290,15 @@ var canonicalModelAliases = map[string][]string{
 	"qwen3.8-max-preview": {"qwen3.8-max"},
 	"hy4-preview-x":       {"hy4-preview", "hy4"},
 	"hy4std":              {"hy4"},
+	"hy4flash":            {"hy4-flash"},
 	"hy4.1-flash-paid":    {"hy4.1-flash"},
 	"hy4flash-free":       {"hy4flash", "hy4.1-flash"},
 	"kimi-k3-1":           {"kimi-k3.1-pro"},
+}
+
+var freeOnlyCanonicalPricingSlugs = map[string]bool{
+	"hy4free":       true,
+	"hy4flash-free": true,
 }
 
 var genericCanonicalSlugs = map[string]bool{
@@ -286,9 +358,24 @@ func canonicalSlugCandidates(modelKey, baseModel string) []string {
 	return out
 }
 
+func hasEffectiveCanonicalPricing(row configstoreTables.TableModelPricing) bool {
+	return (row.InputCostPerToken != nil && *row.InputCostPerToken > 0) ||
+		(row.OutputCostPerToken != nil && *row.OutputCostPerToken > 0)
+}
+
 func canonicalPricingRowBeats(cand configstoreTables.TableModelPricing, candKey string, cur configstoreTables.TableModelPricing, curKey string) bool {
 	if cand.IsDeprecated != cur.IsDeprecated {
 		return !cand.IsDeprecated
+	}
+	candHasPrice := hasEffectiveCanonicalPricing(cand)
+	curHasPrice := hasEffectiveCanonicalPricing(cur)
+	if candHasPrice != curHasPrice {
+		return candHasPrice
+	}
+	candRank := canonicalVendorRank(cand.Provider)
+	curRank := canonicalVendorRank(cur.Provider)
+	if candRank != curRank {
+		return candRank < curRank
 	}
 	candHasLimits := 0
 	if cand.MaxInputTokens != nil && *cand.MaxInputTokens > 0 {
@@ -306,11 +393,6 @@ func canonicalPricingRowBeats(cand configstoreTables.TableModelPricing, candKey 
 	}
 	if candHasLimits != curHasLimits {
 		return candHasLimits > curHasLimits
-	}
-	candRank := canonicalVendorRank(cand.Provider)
-	curRank := canonicalVendorRank(cur.Provider)
-	if candRank != curRank {
-		return candRank < curRank
 	}
 	return candKey < curKey
 }

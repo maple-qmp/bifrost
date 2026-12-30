@@ -2535,6 +2535,20 @@ func (s *BifrostHTTPServer) UpsertModelPricingAttributes(ctx context.Context, en
 				return err
 			}
 			if rows == 0 {
+				if modelcatalog.IsCanonicalPricingFallbackProvider(e.Provider) {
+					if len(e.AdditionalAttributes) == 0 {
+						continue
+					}
+					if err := s.Config.ConfigStore.UpsertModelPrices(ctx, &tables.TableModelPricing{
+						Model:                e.Model,
+						Provider:             e.Provider,
+						Mode:                 "chat",
+						AdditionalAttributes: e.AdditionalAttributes,
+					}, tx); err != nil {
+						return err
+					}
+					continue
+				}
 				missing = append(missing, fmt.Sprintf("%s/%s", e.Provider, e.Model))
 			}
 		}

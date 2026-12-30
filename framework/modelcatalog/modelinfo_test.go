@@ -1,6 +1,7 @@
 package modelcatalog
 
 import (
+	"context"
 	"math"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 
 	bifrost "github.com/maximhq/bifrost/core"
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/configstore"
+	configstoreTables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/modelcatalog/datasheet"
 	"github.com/maximhq/bifrost/framework/modelcatalog/keyconfig"
 	"github.com/maximhq/bifrost/framework/modelcatalog/live"
@@ -528,6 +531,15 @@ func TestEnrichListModelsResponse_CapabilitiesAndCanonicalBackfill(t *testing.T)
 			"max_output_tokens": 131072,
 			"input_cost_per_token": 0.000002,
 			"output_cost_per_token": 0.000006
+		},
+		"hy4-flash": {
+			"provider": "tencent",
+			"mode": "chat",
+			"base_model": "hy4-flash",
+			"max_input_tokens": 960000,
+			"max_output_tokens": 64000,
+			"input_cost_per_token": 0.00000007,
+			"output_cost_per_token": 0.000000281
 		}
 	}`)
 	if err := os.WriteFile(pricingPath, pricingJSON, 0o600); err != nil {
@@ -604,6 +616,9 @@ func TestEnrichListModelsResponse_CapabilitiesAndCanonicalBackfill(t *testing.T)
 		{ID: "qwenwork/qwen3.8-max-preview", ContextLength: &qwenCtx, MaxInputTokens: &qwenCtx, MaxOutputTokens: &qwenCap},
 		{ID: "qwenwork/flash", ContextLength: &qwenCtx, MaxInputTokens: &qwenCtx, MaxOutputTokens: &qwenCap},
 		{ID: "codebuddy/auto"},
+		{ID: "codebuddy/hy4flash"},
+		{ID: "codebuddy/hy4free"},
+		{ID: "codebuddy/hy4flash-free"},
 	}}
 	mc.EnrichListModelsResponse(resp)
 
@@ -622,10 +637,10 @@ func TestEnrichListModelsResponse_CapabilitiesAndCanonicalBackfill(t *testing.T)
 		t.Fatalf("deepseek-flash missing tools in SupportedParameters: %v", dsModel.SupportedParameters)
 	}
 
-	// codebuddy/glm-5.4 gains canonical limits/capabilities, NO pricing, NO inherited deprecation.
+	// codebuddy/glm-5.4 gains canonical limits/capabilities and reference pricing, NO inherited deprecation.
 	cbModel := resp.Data[1]
-	if cbModel.Pricing != nil {
-		t.Fatalf("codebuddy/glm-5.4 must not inherit pricing: %+v", cbModel.Pricing)
+	if cbModel.Pricing == nil || cbModel.Pricing.Prompt == nil || *cbModel.Pricing.Prompt != "0.0000010000" {
+		t.Fatalf("codebuddy/glm-5.4 expected canonical reference pricing, got %+v", cbModel.Pricing)
 	}
 	if cbModel.IsDeprecated {
 		t.Fatalf("codebuddy/glm-5.4 must not inherit deprecation from zai")
@@ -640,10 +655,10 @@ func TestEnrichListModelsResponse_CapabilitiesAndCanonicalBackfill(t *testing.T)
 		t.Fatalf("codebuddy/glm-5.4 Reasoning = %+v, want efforts [low high max]", cbModel.Reasoning)
 	}
 
-	// qwenwork/qwen3.8-max-preview keeps upstream limits, gains alias canonical vision/reasoning/tools, NO pricing.
+	// qwenwork/qwen3.8-max-preview keeps upstream limits, gains alias canonical vision/reasoning/tools and reference pricing.
 	qwPreview := resp.Data[2]
-	if qwPreview.Pricing != nil {
-		t.Fatalf("qwenwork/qwen3.8-max-preview must not inherit pricing: %+v", qwPreview.Pricing)
+	if qwPreview.Pricing == nil || qwPreview.Pricing.Prompt == nil || *qwPreview.Pricing.Prompt != "0.0000020000" {
+		t.Fatalf("qwenwork/qwen3.8-max-preview expected canonical reference pricing, got %+v", qwPreview.Pricing)
 	}
 	if *qwPreview.MaxInputTokens != 1000000 || *qwPreview.MaxOutputTokens != 32000 {
 		t.Fatalf("qwenwork/qwen3.8-max-preview limits overwritten: in=%d out=%d", *qwPreview.MaxInputTokens, *qwPreview.MaxOutputTokens)
@@ -656,10 +671,133 @@ func TestEnrichListModelsResponse_CapabilitiesAndCanonicalBackfill(t *testing.T)
 	}
 
 	// Generic IDs must not cross-match unrelated entries (e.g. fal_ai/flash).
-	if resp.Data[3].Architecture != nil {
-		t.Fatalf("qwenwork/flash must not cross-match fal_ai/flash: %+v", resp.Data[3].Architecture)
+	if resp.Data[3].Architecture != nil || resp.Data[3].Pricing != nil {
+		t.Fatalf("qwenwork/flash must not cross-match fal_ai/flash or inherit pricing: %+v", resp.Data[3])
 	}
 	if resp.Data[4].MaxInputTokens != nil || resp.Data[4].Pricing != nil {
 		t.Fatalf("codebuddy/auto must remain unenriched: %+v", resp.Data[4])
+	}
+
+	// hy4flash maps to tencent/hy4-flash reference pricing.
+	hy4Flash := resp.Data[5]
+	if hy4Flash.Pricing == nil || hy4Flash.Pricing.Prompt == nil || *hy4Flash.Pricing.Prompt != "0.0000000700" {
+		t.Fatalf("codebuddy/hy4flash expected hy4-flash reference pricing, got %+v", hy4Flash.Pricing)
+	}
+	// Explicitly free aliases must not receive reference pricing.
+	if resp.Data[6].Pricing != nil {
+		t.Fatalf("codebuddy/hy4free must not inherit pricing: %+v", resp.Data[6].Pricing)
+	}
+	if resp.Data[7].Pricing != nil {
+		t.Fatalf("codebuddy/hy4flash-free must not inherit pricing: %+v", resp.Data[7].Pricing)
+	}
+
+	// GetModelCapabilityEntryForModel (backing /api/models/details) must match the same rules.
+	cbCap := mc.GetModelCapabilityEntryForModel("glm-5.4", schemas.CodeBuddy)
+	if cbCap == nil || cbCap.InputCostPerToken == nil || *cbCap.InputCostPerToken != 0.000001 {
+		t.Fatalf("GetModelCapabilityEntryForModel(codebuddy/glm-5.4) = %+v, want input price 1e-6", cbCap)
+	}
+	if cbCap.IsDeprecated {
+		t.Fatalf("GetModelCapabilityEntryForModel(codebuddy/glm-5.4) must not inherit deprecation")
+	}
+	qwCap := mc.GetModelCapabilityEntryForModel("qwen3.8-max-preview", schemas.QwenWork)
+	if qwCap == nil || qwCap.InputCostPerToken == nil || *qwCap.InputCostPerToken != 0.000002 {
+		t.Fatalf("GetModelCapabilityEntryForModel(qwenwork/qwen3.8-max-preview) = %+v, want input price 2e-6", qwCap)
+	}
+	if hy4Cap := mc.GetModelCapabilityEntryForModel("hy4flash", schemas.CodeBuddy); hy4Cap == nil || hy4Cap.InputCostPerToken == nil || *hy4Cap.InputCostPerToken != 0.00000007 {
+		t.Fatalf("GetModelCapabilityEntryForModel(codebuddy/hy4flash) = %+v, want hy4-flash input price 7e-8", hy4Cap)
+	}
+	for _, freeModel := range []string{"hy4free", "hy4flash-free"} {
+		if fc := mc.GetModelCapabilityEntryForModel(freeModel, schemas.CodeBuddy); fc != nil && (fc.InputCostPerToken != nil || fc.OutputCostPerToken != nil) {
+			t.Fatalf("GetModelCapabilityEntryForModel(codebuddy/%s) must not expose pricing: %+v", freeModel, fc)
+		}
+	}
+	if got := mc.GetModelCapabilityEntryForModel("auto", schemas.CodeBuddy); got != nil {
+		t.Fatalf("codebuddy/auto must remain nil, got %+v", got)
+	}
+	if got := mc.GetModelCapabilityEntryForModel("flash", schemas.QwenWork); got != nil {
+		t.Fatalf("qwenwork/flash must remain nil, got %+v", got)
+	}
+	if got := mc.GetModelCapabilityEntryForModel("glm-5.4", schemas.OpenAI); got != nil {
+		t.Fatalf("openai/glm-5.4 must not cross-match canonical rows, got %+v", got)
+	}
+}
+
+func TestCanonicalMetadataOnlyAnchorPreservesAttributesAndPricing(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	pricingJSON := []byte(`{
+		"glm-5.4": {
+			"provider": "zai",
+			"mode": "chat",
+			"base_model": "glm-5.4",
+			"max_input_tokens": 1000000,
+			"max_output_tokens": 128000,
+			"input_cost_per_token": 0.0000014,
+			"output_cost_per_token": 0.0000044
+		}
+	}`)
+	if err := os.WriteFile(filepath.Join(dir, "pricing.json"), pricingJSON, 0o600); err != nil {
+		t.Fatalf("write pricing: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "params.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatalf("write params: %v", err)
+	}
+	cs, err := configstore.NewConfigStore(ctx, &configstore.Config{
+		Enabled: true,
+		Type:    configstore.ConfigStoreTypeSQLite,
+		Config:  &configstore.SQLiteConfig{Path: filepath.Join(dir, "config.db")},
+	}, bifrost.NewNoOpLogger())
+	if err != nil {
+		t.Fatalf("new config store: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close(ctx) })
+
+	mc := initDatasheetOverrideCatalog(t, cs, dir)
+	for _, anchor := range []configstoreTables.TableModelPricing{
+		{Model: "glm-5.4", Provider: "codebuddy", Mode: "chat", AdditionalAttributes: map[string]string{"description": "cb note"}},
+		{Model: "auto", Provider: "codebuddy", Mode: "chat", AdditionalAttributes: map[string]string{"description": "auto note"}},
+	} {
+		if err := cs.UpsertModelPrices(ctx, &anchor); err != nil {
+			t.Fatalf("seed anchor %s: %v", anchor.Model, err)
+		}
+	}
+	if err := mc.ReloadPricing(ctx); err != nil {
+		t.Fatalf("reload pricing: %v", err)
+	}
+
+	// /v1/models keeps saved attributes AND fills canonical reference pricing/limits.
+	resp := &schemas.BifrostListModelsResponse{Data: []schemas.Model{
+		{ID: "codebuddy/glm-5.4"},
+		{ID: "codebuddy/auto"},
+	}}
+	mc.EnrichListModelsResponse(resp)
+	glm := resp.Data[0]
+	if glm.AdditionalAttributes["description"] != "cb note" {
+		t.Fatalf("glm-5.4 lost AdditionalAttributes: %+v", glm.AdditionalAttributes)
+	}
+	if glm.Pricing == nil || glm.Pricing.Prompt == nil || *glm.Pricing.Prompt != "0.0000014000" {
+		t.Fatalf("glm-5.4 lost canonical reference pricing: %+v", glm.Pricing)
+	}
+	if glm.MaxOutputTokens == nil || *glm.MaxOutputTokens != 128000 {
+		t.Fatalf("glm-5.4 lost canonical MaxOutputTokens: %v", glm.MaxOutputTokens)
+	}
+	if resp.Data[1].AdditionalAttributes["description"] != "auto note" || resp.Data[1].Pricing != nil {
+		t.Fatalf("codebuddy/auto unexpected enrichment: %+v", resp.Data[1])
+	}
+
+	// /api/models/details keeps saved attributes AND fills canonical reference pricing/limits.
+	cbCap := mc.GetModelCapabilityEntryForModel("glm-5.4", schemas.CodeBuddy)
+	if cbCap == nil || cbCap.AdditionalAttributes["description"] != "cb note" {
+		t.Fatalf("details glm-5.4 lost AdditionalAttributes: %+v", cbCap)
+	}
+	if cbCap.InputCostPerToken == nil || *cbCap.InputCostPerToken != 0.0000014 {
+		t.Fatalf("details glm-5.4 lost canonical pricing: %+v", cbCap)
+	}
+	if cbCap.MaxOutputTokens == nil || *cbCap.MaxOutputTokens != 128000 {
+		t.Fatalf("details glm-5.4 lost canonical MaxOutputTokens: %v", cbCap.MaxOutputTokens)
+	}
+	autoCap := mc.GetModelCapabilityEntryForModel("auto", schemas.CodeBuddy)
+	if autoCap == nil || autoCap.AdditionalAttributes["description"] != "auto note" || autoCap.InputCostPerToken != nil {
+		t.Fatalf("details auto unexpected result: %+v", autoCap)
 	}
 }

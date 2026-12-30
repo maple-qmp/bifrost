@@ -72,7 +72,11 @@ func (mc *ModelCatalog) enrichModel(model *schemas.Model) {
 	if entry == nil && model.Alias != nil {
 		entry = mc.GetPricingEntryForModel(*model.Alias, provider)
 	}
-	ApplyModelInfo(model, entry)
+	if datasheet.IsCanonicalPricingFallbackProvider(string(provider)) && !datasheet.HasEffectiveCanonicalPricingEntry(entry) {
+		ApplyNonPricingModelInfo(model, entry)
+	} else {
+		ApplyModelInfo(model, entry)
+	}
 
 	if lc := mc.datasheet.GetListCapabilities(modelName, provider); lc != nil {
 		ApplyModelCapabilities(model, lc)
@@ -82,9 +86,15 @@ func (mc *ModelCatalog) enrichModel(model *schemas.Model) {
 		}
 	}
 
-	if provider == schemas.CodeBuddy || provider == schemas.QwenWork {
+	if datasheet.IsCanonicalPricingFallbackProvider(string(provider)) {
 		canonEntry, canonCaps := mc.datasheet.GetCanonicalChatMetadata(modelName)
-		ApplyNonPricingModelInfo(model, canonEntry)
+		if canonEntry != nil && !datasheet.IsCanonicalPricingExcluded(modelName) && datasheet.HasEffectiveCanonicalPricingEntry(canonEntry) {
+			origDeprecated := model.IsDeprecated
+			ApplyModelInfo(model, canonEntry)
+			model.IsDeprecated = origDeprecated
+		} else {
+			ApplyNonPricingModelInfo(model, canonEntry)
+		}
 		ApplyModelCapabilities(model, canonCaps)
 	}
 }
