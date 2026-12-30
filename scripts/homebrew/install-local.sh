@@ -10,12 +10,22 @@ output_dir="$project_root/tmp/homebrew"
 formula="$output_dir/bifrost-local.rb"
 
 if [ "$mode" != --install-only ]; then
-  version="0.0.0.$(date -u +%Y%m%d%H%M%S)"
+  timestamp="$(date -u +%Y%m%d%H%M%S)"
+  revision="$(git rev-parse --short HEAD)"
+  upstream_tag="$(git describe --tags --abbrev=0 --match 'transports/v[0-9]*.[0-9]*.[0-9]*' --exclude 'transports/v*-*' HEAD 2>/dev/null || true)"
+  upstream_version="${upstream_tag#transports/}"
+  if [[ "$upstream_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    app_version="$upstream_version"
+    version="${upstream_version#v}.$timestamp"
+  else
+    version="0.0.0.$timestamp"
+    app_version="local-$revision-$version"
+  fi
+  echo "Building app version: $app_version (formula version: $version)"
   package_dir="$output_dir/$version"
   mkdir -p "$package_dir"
   make build-ui
-  revision="$(git rev-parse --short HEAD)"
-  go build -trimpath -ldflags "-s -w -X main.Version=local-$revision-$version" -o "$package_dir/bifrost-http" ./transports/bifrost-http
+  go build -trimpath -ldflags "-s -w -X main.Version=$app_version" -o "$package_dir/bifrost-http" ./transports/bifrost-http
   cp scripts/homebrew/bifrost-local.sh "$package_dir/bifrost-local"
   chmod 755 "$package_dir/bifrost-http" "$package_dir/bifrost-local"
   archive="$output_dir/bifrost-local-$version-$(uname -m).tar.gz"
