@@ -1427,9 +1427,13 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 				p.account.qwenCooldown.Note(cred.Identity, modelKey, retryAfter)
 			}
 			bErr := p.qwenAPIError(curResp)
+			var sanitizedResp []byte
+			if providerUtils.ShouldCaptureRawResponseOnError(ctx, false) {
+				sanitizedResp = sanitizeQwenWorkRawErrorBody(curResp.Body())
+			}
 			providerUtils.ReleaseStreamingResponse(ctx, curResp)
 			releaseFallbackState()
-			return nil, providerUtils.EnrichError(ctx, bErr, []byte(envelopeJSON), nil, false, false, latency)
+			return nil, providerUtils.EnrichError(ctx, bErr, []byte(envelopeJSON), sanitizedResp, false, false, latency)
 		}
 
 		resp = curResp
@@ -1496,13 +1500,21 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 		parseErrors := 0
 		lastEventName := ""
 
-		failWithBifrostErr := func(bErr *schemas.BifrostError) {
+		enrichQwenErr := func(bErr *schemas.BifrostError, rawResp []byte) *schemas.BifrostError {
+			var sanitizedResp []byte
+			if len(rawResp) > 0 && providerUtils.ShouldCaptureRawResponseOnError(ctx, false) {
+				sanitizedResp = sanitizeQwenWorkRawErrorBody(rawResp)
+			}
+			return providerUtils.EnrichError(ctx, bErr, []byte(envelopeJSON), sanitizedResp, false, false, latency)
+		}
+
+		failWithBifrostErr := func(bErr *schemas.BifrostError, rawResp []byte) {
 			if bErr != nil && bErr.StatusCode != nil && *bErr.StatusCode == http.StatusTooManyRequests {
 				retryAfter := parseRetryAfterSeconds(string(resp.Header.Peek("Retry-After")))
 				p.account.qwenCooldown.Note(cred.Identity, modelKey, retryAfter)
 			}
 			ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-			providerUtils.ProcessAndSendBifrostError(ctx, hook, providerUtils.EnrichError(ctx, bErr, []byte(envelopeJSON), nil, false, false, latency), responseChan, p.logger, final)
+			providerUtils.ProcessAndSendBifrostError(ctx, hook, enrichQwenErr(bErr, rawResp), responseChan, p.logger, final)
 		}
 
 		for {
@@ -1532,12 +1544,11 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 
 			unwrapped, isDone, apiErr, unwrapErr := unwrapQwenWorkEvent(sseEv.Data, sseEv.Event)
 			if apiErr != nil {
-				failWithBifrostErr(apiErr)
+				failWithBifrostErr(apiErr, sseEv.Data)
 				return
 			}
 			if unwrapErr != nil {
-				ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-				providerUtils.ProcessAndSendBifrostError(ctx, hook, providerUtils.NewBifrostOperationError(redactQwenWorkError(unwrapErr.Error()), nil), responseChan, p.logger, final)
+				failWithBifrostErr(providerUtils.NewBifrostOperationError(redactQwenWorkError(unwrapErr.Error()), nil), sseEv.Data)
 				return
 			}
 			if isDone {
@@ -1550,7 +1561,7 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 			}
 
 			if streamErr := parseQwenWorkSSEError(unwrapped); streamErr != nil {
-				failWithBifrostErr(streamErr)
+				failWithBifrostErr(streamErr, sseEv.Data)
 				return
 			}
 
@@ -1583,7 +1594,7 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 							Error: &schemas.ErrorField{
 								Message: "Model context window exceeded (finish_reason)",
 							},
-						})
+						}, sseEv.Data)
 						return
 					}
 				}
@@ -1627,7 +1638,7 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 							bErr.Error.Code = ev.Code
 						}
 						ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-						providerUtils.ProcessAndSendBifrostError(ctx, hook, providerUtils.EnrichError(ctx, bErr, []byte(envelopeJSON), nil, false, false, latency), responseChan, p.logger, final)
+						providerUtils.ProcessAndSendBifrostError(ctx, hook, enrichQwenErr(bErr, sseEv.Data), responseChan, p.logger, final)
 						return
 					}
 					ev.ExtraFields.ChunkIndex = ev.SequenceNumber
@@ -1704,7 +1715,7 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 			}
 			if sseReader.EventCount() == 0 && len(eventlessPreview) > 0 {
 				if evErr := parseQwenWorkEventlessBody(eventlessPreview); evErr != nil {
-					failWithBifrostErr(evErr)
+					failWithBifrostErr(evErr, eventlessPreview)
 					return
 				}
 			}
@@ -1712,8 +1723,7 @@ func (p *Provider) qwenChatStream(ctx *schemas.BifrostContext, hook schemas.Post
 			if sawDone {
 				msg = "upstream QwenWork stream terminated with [DONE] before finish_reason"
 			}
-			ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
-			providerUtils.ProcessAndSendBifrostError(ctx, hook, providerUtils.NewBifrostOperationError(msg, nil), responseChan, p.logger, final)
+			failWithBifrostErr(providerUtils.NewBifrostOperationError(msg, nil), eventlessPreview)
 			return
 		}
 

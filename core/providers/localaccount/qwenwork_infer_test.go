@@ -1400,3 +1400,131 @@ func TestQwenWorkListModelsUnifiedOutputLimitAndEnvelope(t *testing.T) {
 	require.Equal(t, []string{"text", "image"}, fvModels[1].Architecture.InputModalities)
 	require.Equal(t, "text+image->text", *fvModels[1].Architecture.Modality)
 }
+
+func TestQwenWorkRawErrorCapture(t *testing.T) {
+	newChatReq := func() *schemas.BifrostChatRequest {
+		return &schemas.BifrostChatRequest{
+			Provider: schemas.QwenWork,
+			Model:    "flash",
+			Input: []schemas.ChatMessage{
+				{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: schemas.Ptr("hi")}},
+			},
+		}
+	}
+	newCaptureCtx := func(capture, errorsOnly bool) *schemas.BifrostContext {
+		ctx := testContext(t)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawRequest, capture)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawResponse, capture)
+		ctx.SetValue(schemas.BifrostContextKeyCaptureRawErrorsOnly, errorsOnly)
+		return ctx
+	}
+
+	t.Run("disabled_leaves_raw_fields_nil", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"statusCode":402,"statusCodeValue":402,"body":"{\"code\":\"QUOTA\",\"message\":\"Error in upstream response\"}"}`+"\n\n")
+		}))
+		defer srv.Close()
+
+		p, _ := setupTestQwenProvider(t, srv.URL, nil)
+		_, bErr := p.ChatCompletion(newCaptureCtx(false, true), schemas.Key{}, newChatReq())
+		require.NotNil(t, bErr)
+		require.Nil(t, bErr.ExtraFields.RawRequest)
+		require.Nil(t, bErr.ExtraFields.RawResponse)
+	})
+
+	t.Run("sse_402_captures_valid_redacted_json", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"statusCode":402,"statusCodeValue":402,"body":"{\"code\":\"QUOTA_EXHAUSTED\",\"message\":\"Error in upstream response Bearer secret123\",\"token\":\"secret-tok\"}"}`+"\n\n")
+		}))
+		defer srv.Close()
+
+		p, _ := setupTestQwenProvider(t, srv.URL, nil)
+		_, bErr := p.ChatCompletion(newCaptureCtx(true, true), schemas.Key{}, newChatReq())
+		require.NotNil(t, bErr)
+		require.NotNil(t, bErr.StatusCode)
+		require.Equal(t, http.StatusPaymentRequired, *bErr.StatusCode)
+		require.NotNil(t, bErr.ExtraFields.RawRequest)
+		require.NotNil(t, bErr.ExtraFields.RawResponse)
+
+		rawBytes, err := json.Marshal(bErr.ExtraFields.RawResponse)
+		require.NoError(t, err)
+		rawStr := string(rawBytes)
+		require.Contains(t, rawStr, "QUOTA_EXHAUSTED")
+		require.Contains(t, rawStr, "Error in upstream response")
+		require.NotContains(t, rawStr, "secret123")
+		require.NotContains(t, rawStr, "secret-tok")
+		require.Contains(t, rawStr, "[REDACTED]")
+		require.True(t, json.Valid(rawBytes))
+	})
+
+	t.Run("non_stream_keeps_raw_fields_when_parent_sets_drop_for_client", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"statusCode":402,"statusCodeValue":402,"body":"{\"code\":\"QUOTA_EXHAUSTED\",\"message\":\"Error in upstream response\"}"}`+"\n\n")
+		}))
+		defer srv.Close()
+
+		ctx := newCaptureCtx(true, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, true)
+		ctx.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, true)
+		p, _ := setupTestQwenProvider(t, srv.URL, nil)
+		_, bErr := p.ChatCompletion(ctx, schemas.Key{}, newChatReq())
+		require.NotNil(t, bErr)
+		require.NotNil(t, bErr.ExtraFields.RawRequest)
+		require.NotNil(t, bErr.ExtraFields.RawResponse)
+		// Parent ctx drop flags must remain untouched so core still strips client responses.
+		dropReq, _ := ctx.Value(schemas.BifrostContextKeyDropRawRequestFromClient).(bool)
+		dropResp, _ := ctx.Value(schemas.BifrostContextKeyDropRawResponseFromClient).(bool)
+		require.True(t, dropReq)
+		require.True(t, dropResp)
+	})
+
+	t.Run("http_non_200_non_json_wraps_and_redacts", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusPaymentRequired)
+			fmt.Fprint(w, "<html>402 payment required cosy-key: supersecret Bearer tok999</html>")
+		}))
+		defer srv.Close()
+
+		p, _ := setupTestQwenProvider(t, srv.URL, nil)
+		_, bErr := p.ChatCompletion(newCaptureCtx(true, true), schemas.Key{}, newChatReq())
+		require.NotNil(t, bErr)
+		require.NotNil(t, bErr.StatusCode)
+		require.Equal(t, http.StatusPaymentRequired, *bErr.StatusCode)
+		require.NotNil(t, bErr.ExtraFields.RawResponse)
+
+		rawBytes, err := json.Marshal(bErr.ExtraFields.RawResponse)
+		require.NoError(t, err)
+		var wrapped struct {
+			Raw string `json:"raw"`
+		}
+		require.NoError(t, json.Unmarshal(rawBytes, &wrapped))
+		require.Contains(t, wrapped.Raw, "402 payment required")
+		require.NotContains(t, wrapped.Raw, "supersecret")
+		require.NotContains(t, wrapped.Raw, "tok999")
+	})
+
+	t.Run("oversized_body_truncates_as_valid_json", func(t *testing.T) {
+		big := []byte(`{"message":"` + strings.Repeat("你", maxQwenWorkRawErrorBytes) + `"}`)
+		sanitized := sanitizeQwenWorkRawErrorBody(big)
+		require.True(t, json.Valid(sanitized))
+		var wrapped struct {
+			Raw       string `json:"raw"`
+			Truncated bool   `json:"truncated"`
+		}
+		require.NoError(t, json.Unmarshal(sanitized, &wrapped))
+		require.True(t, wrapped.Truncated)
+		require.LessOrEqual(t, len(wrapped.Raw), maxQwenWorkRawErrorBytes)
+	})
+}
+
+func BenchmarkSanitizeQwenWorkRawErrorBody(b *testing.B) {
+	payload := []byte(`{"statusCode":402,"statusCodeValue":402,"body":"{\"code\":\"QUOTA\",\"message\":\"Error in upstream response Bearer secret123\",\"token\":\"secret-tok\"}"}`)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = sanitizeQwenWorkRawErrorBody(payload)
+	}
+}

@@ -12542,3 +12542,98 @@ func BenchmarkBedrockCustomToolPreparation(b *testing.B) {
 		})
 	}
 }
+
+type startupErrorStreamProvider struct {
+	schemas.Provider
+}
+
+func (p *startupErrorStreamProvider) ChatCompletionStream(ctx *schemas.BifrostContext, postHookRunner schemas.PostHookRunner, postHookSpanFinalizer func(context.Context), _ schemas.Key, _ *schemas.BifrostChatRequest) (chan *schemas.BifrostStreamChunk, *schemas.BifrostError) {
+	stream := make(chan *schemas.BifrostStreamChunk, 1)
+	go func() {
+		defer postHookSpanFinalizer(ctx)
+		defer close(stream)
+		ctx.SetValue(schemas.BifrostContextKeyStreamEndIndicator, true)
+		status := http.StatusPaymentRequired
+		bErr := providerUtils.EnrichError(ctx, &schemas.BifrostError{
+			IsBifrostError: true,
+			StatusCode:     &status,
+			Error:          &schemas.ErrorField{Message: "Error in upstream response"},
+		}, []byte(`{"model":"flash"}`), []byte(`{"code":"QUOTA","message":"Error in upstream response"}`), false, false)
+		providerUtils.ProcessAndSendBifrostError(ctx, postHookRunner, bErr, stream, NewNoOpLogger(), postHookSpanFinalizer)
+	}()
+	return stream, nil
+}
+
+type rawErrorRecorder struct {
+	routingInfoRecorder
+	seenReq  any
+	seenResp any
+	called   bool
+}
+
+func (p *rawErrorRecorder) PostLLMHook(ctx *schemas.BifrostContext, resp *schemas.BifrostResponse, bifrostErr *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.called = true
+	if bifrostErr != nil {
+		p.seenReq = bifrostErr.ExtraFields.RawRequest
+		p.seenResp = bifrostErr.ExtraFields.RawResponse
+	}
+	return resp, bifrostErr, nil
+}
+
+func TestHeldBackStreamErrorPreservesRawFieldsForPostHooks(t *testing.T) {
+	recorder := &rawErrorRecorder{}
+	account := NewMockAccount()
+	account.AddProvider(schemas.OpenAI, 1, 1)
+	account.SetKeysForProvider(schemas.OpenAI, []schemas.Key{{
+		ID: "k", Value: *schemas.NewSecretVar("sk-test"), Models: schemas.WhiteList{"*"}, Weight: 100,
+	}})
+	client, err := Init(context.Background(), schemas.BifrostConfig{
+		Account: account, Logger: NewNoOpLogger(), LLMPlugins: []schemas.LLMPlugin{recorder},
+	})
+	if err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	t.Cleanup(client.Shutdown)
+	cfg, _ := account.GetConfigForProvider(schemas.OpenAI)
+	cfg.NetworkConfig.MaxRetries = 0
+	cfg.StoreRawRequestResponse = true
+	cfg.RawRequestResponseMode = schemas.RawRequestResponseModeErrorsOnly
+	cfg.SendBackRawRequest = false
+	cfg.SendBackRawResponse = false
+
+	realPq, err := client.getProviderQueue(schemas.OpenAI)
+	if err != nil {
+		t.Fatalf("getProviderQueue: %v", err)
+	}
+	pq := &ProviderQueue{queue: make(chan *ChannelMessage, 1), done: make(chan struct{})}
+	client.requestQueues.Store(schemas.OpenAI, pq)
+	t.Cleanup(func() { client.requestQueues.Store(schemas.OpenAI, realPq) })
+	var wg sync.WaitGroup
+	wg.Add(1)
+	upstream := &startupErrorStreamProvider{Provider: openai.NewOpenAIProvider(cfg, NewNoOpLogger())}
+	go client.requestWorker(upstream, cfg, pq, &wg)
+
+	ctx := schemas.NewBifrostContext(context.Background(), time.Now().Add(30*time.Second))
+	defer ctx.Cancel()
+	_, bifrostErr := client.ChatCompletionStreamRequest(ctx, &schemas.BifrostChatRequest{
+		Provider: schemas.OpenAI,
+		Model:    "gpt-4o-mini",
+		Input:    []schemas.ChatMessage{{Role: schemas.ChatMessageRoleUser, Content: &schemas.ChatMessageContent{ContentStr: new("hi")}}},
+	})
+	if bifrostErr == nil {
+		t.Fatal("expected stream startup error")
+	}
+	if bifrostErr.ExtraFields.RawRequest != nil || bifrostErr.ExtraFields.RawResponse != nil {
+		t.Fatalf("client error leaked raw fields: req=%v resp=%v", bifrostErr.ExtraFields.RawRequest, bifrostErr.ExtraFields.RawResponse)
+	}
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	if !recorder.called {
+		t.Fatal("PostLLMHook was not called for held-back startup error")
+	}
+	if recorder.seenReq == nil || recorder.seenResp == nil {
+		t.Fatalf("PostLLMHook missing raw fields: req=%v resp=%v", recorder.seenReq, recorder.seenResp)
+	}
+}

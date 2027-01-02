@@ -8758,6 +8758,9 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 		var lastAttemptFinalizer func(context.Context)
 		// Set while a failed stream attempt's error is withheld from plugins and no post-hook has ended the request.
 		var heldBackError atomic.Bool
+		// Unstripped error saved when a startup error is held back so deferred post-hooks
+		// still see RawRequest/RawResponse after BuildClientStreamChunk strips the client copy.
+		var heldBackErr atomic.Pointer[schemas.BifrostError]
 		// Set once the current attempt's provider goroutine has ended the stream for plugins.
 		var streamEnded atomic.Bool
 
@@ -8852,6 +8855,7 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 					isPreamble = azure.IsStreamPreamble
 				}
 				startup := providerUtils.NewStreamStartupState(isPreamble, providerUtils.AttemptAbortFromContext(req.Context) != nil)
+				heldBackErr.Store(nil)
 				streamEnded.Store(false)
 				postHookRunner := func(ctx *schemas.BifrostContext, result *schemas.BifrostResponse, err *schemas.BifrostError) (*schemas.BifrostResponse, *schemas.BifrostError) {
 					// Populate extra fields before RunPostLLMHooks so plugins (e.g. logging)
@@ -8874,6 +8878,7 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 					// loop's; billed usage and cancellations still reach plugins here.
 					if result == nil && startup.IsStartupError(err) && err.ExtraFields.BilledUsage == nil && ctx.Err() == nil {
 						heldBackError.Store(true)
+						heldBackErr.Store(err)
 						return nil, err
 					}
 					if err != nil {
@@ -9008,12 +9013,40 @@ func (bifrost *Bifrost) requestWorker(provider schemas.Provider, config *schemas
 		if IsStreamRequestType(req.RequestType) && bifrostError != nil && heldBackError.Load() {
 			bifrostError.PopulateExtraFields(req.RequestType, provider.GetProviderKey(), originalModelRequested, resolvedModel)
 			bifrostError.PopulateRoutingInfo(attemptRoutingInfo)
-			if recovered, recoveredErr := bifrost.runStreamErrorPostHooks(req.Context, bifrostError); recoveredErr != nil {
+			hookErr := bifrostError
+			if saved := heldBackErr.Load(); saved != nil {
+				if hookErr.ExtraFields.RawRequest == nil || hookErr.ExtraFields.RawResponse == nil {
+					copied := *bifrostError
+					if copied.ExtraFields.RawRequest == nil {
+						copied.ExtraFields.RawRequest = saved.ExtraFields.RawRequest
+					}
+					if copied.ExtraFields.RawResponse == nil {
+						copied.ExtraFields.RawResponse = saved.ExtraFields.RawResponse
+					}
+					hookErr = &copied
+				}
+			}
+			if recovered, recoveredErr := bifrost.runStreamErrorPostHooks(req.Context, hookErr); recoveredErr != nil {
 				bifrostError = recoveredErr
 				req.streamPostHooksRan = true
 			} else {
 				recovered.PopulateExtraFields(req.RequestType, provider.GetProviderKey(), originalModelRequested, resolvedModel)
 				stream, bifrostError = newBifrostMessageChan(recovered), nil
+			}
+			// Re-strip via shallow copy so async plugins (e.g. logging) holding hookErr never race.
+			dropReq, _ := req.Context.Value(schemas.BifrostContextKeyDropRawRequestFromClient).(bool)
+			dropResp, _ := req.Context.Value(schemas.BifrostContextKeyDropRawResponseFromClient).(bool)
+			if dropReq || dropResp {
+				if bifrostError != nil && ((dropReq && bifrostError.ExtraFields.RawRequest != nil) || (dropResp && bifrostError.ExtraFields.RawResponse != nil)) {
+					copied := *bifrostError
+					if dropReq {
+						copied.ExtraFields.RawRequest = nil
+					}
+					if dropResp {
+						copied.ExtraFields.RawResponse = nil
+					}
+					bifrostError = &copied
+				}
 			}
 		}
 

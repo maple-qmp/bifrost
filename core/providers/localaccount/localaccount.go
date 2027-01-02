@@ -794,6 +794,10 @@ func (p *Provider) ChatCompletion(ctx *schemas.BifrostContext, _ schemas.Key, r 
 	}
 	child, cancel := schemas.NewBifrostContextWithCancel(ctx)
 	defer cancel()
+	// Keep raw fields intact across the internal collector channel; core strips
+	// them for the client after PostLLMHooks (e.g. logging) have seen the error.
+	child.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, false)
+	child.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, false)
 	var ch chan *schemas.BifrostStreamChunk
 	var e *schemas.BifrostError
 	if p.kind == schemas.QwenWork {
@@ -842,6 +846,10 @@ func (p *Provider) Responses(ctx *schemas.BifrostContext, _ schemas.Key, r *sche
 	}
 	child, cancel := schemas.NewBifrostContextWithCancel(ctx)
 	defer cancel()
+	// Keep raw fields intact across the internal collector channel; core strips
+	// them for the client after PostLLMHooks (e.g. logging) have seen the error.
+	child.SetValue(schemas.BifrostContextKeyDropRawRequestFromClient, false)
+	child.SetValue(schemas.BifrostContextKeyDropRawResponseFromClient, false)
 	ch, e := p.responseStream(child, identityHook, nil, r)
 	if e != nil {
 		return nil, e

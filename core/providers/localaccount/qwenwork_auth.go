@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/maximhq/bifrost/core/schemas"
@@ -31,16 +32,20 @@ const (
 	qwenWorkDailyOrigin   = "https://daily.gateway.qwenwork.cn"
 	qwenWorkClientID      = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
 	qwenWorkRedirectURI   = "qwenwork-cn://"
-	qwenWorkRefreshMargin = 5 * time.Minute
-	qwenWorkLoginTTL      = 5 * time.Minute
+	qwenWorkRefreshMargin    = 5 * time.Minute
+	qwenWorkLoginTTL         = 5 * time.Minute
+	maxQwenWorkRawErrorBytes = 64 * 1024
 )
 
 var (
-	qwenBearerRe     = regexp.MustCompile(`(?i)Bearer\s+\S+`)
-	qwenJWTRe        = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
-	qwenRefreshRe    = regexp.MustCompile(`ory_(?:rt|at)_[A-Za-z0-9._~-]+`)
-	qwenJSONSecretRe = regexp.MustCompile(`(?i)"(token|device_token|access_token|accessToken|refresh_token|refreshToken|security_oauth_token|encrypt_user_info|key|cosy-key)"\s*:\s*"[^"]*"`)
-	qwenHdrSecretRe  = regexp.MustCompile(`(?i)(cosy-key|authorization)\s*[:=]\s*[^\s,;]+`)
+	qwenBearerRe            = regexp.MustCompile(`(?i)Bearer\s+\S+`)
+	qwenRawBearerRe         = regexp.MustCompile(`(?i)Bearer\s+[^\s",;}\\]+`)
+	qwenJWTRe               = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
+	qwenRefreshRe           = regexp.MustCompile(`ory_(?:rt|at)_[A-Za-z0-9._~-]+`)
+	qwenEscapedJSONSecretRe = regexp.MustCompile(`(?i)\\"(token|device_token|access_token|accessToken|refresh_token|refreshToken|security_oauth_token|encrypt_user_info|key|cosy-key)\\"\s*:\s*\\"[^\\"]*\\"`)
+	qwenJSONSecretRe        = regexp.MustCompile(`(?i)"(token|device_token|access_token|accessToken|refresh_token|refreshToken|security_oauth_token|encrypt_user_info|key|cosy-key)"\s*:\s*"[^"]*"`)
+	qwenHdrSecretRe         = regexp.MustCompile(`(?i)(cosy-key|authorization)\s*[:=]\s*[^\s,;]+`)
+	qwenRawHdrSecretRe      = regexp.MustCompile(`(?i)(cosy-key|authorization)\s*[:=]\s*[^\s",;}\\]+`)
 )
 
 type qwenWorkDeviceProfile struct {
@@ -139,6 +144,49 @@ func redactQwenWorkError(raw string) string {
 		return string(runes[:497]) + "..."
 	}
 	return s
+}
+
+func truncateUTF8Bytes(raw []byte, maxBytes int) ([]byte, bool) {
+	if len(raw) <= maxBytes {
+		return raw, false
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(raw[cut]) {
+		cut--
+	}
+	return raw[:cut], true
+}
+
+// sanitizeQwenWorkRawErrorBody redacts credentials from an upstream QwenWork
+// error payload while keeping valid JSON structure intact for log storage.
+// Non-JSON or truncated bodies are wrapped as JSON objects so downstream
+// json.RawMessage / sonic marshaling always succeeds.
+func sanitizeQwenWorkRawErrorBody(raw []byte) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	bounded, truncated := truncateUTF8Bytes(trimmed, maxQwenWorkRawErrorBytes)
+	redacted := qwenRawBearerRe.ReplaceAll(bounded, []byte("Bearer [REDACTED]"))
+	redacted = qwenJWTRe.ReplaceAll(redacted, []byte("[REDACTED_JWT]"))
+	redacted = qwenRefreshRe.ReplaceAll(redacted, []byte("[REDACTED_RT]"))
+	redacted = qwenEscapedJSONSecretRe.ReplaceAll(redacted, []byte(`\"$1\":\"[REDACTED]\"`))
+	redacted = qwenJSONSecretRe.ReplaceAll(redacted, []byte(`"$1":"[REDACTED]"`))
+	redacted = qwenRawHdrSecretRe.ReplaceAll(redacted, []byte("$1=[REDACTED]"))
+	if !truncated && json.Valid(redacted) {
+		return redacted
+	}
+	wrapped, err := json.Marshal(struct {
+		Raw       string `json:"raw"`
+		Truncated bool   `json:"truncated,omitempty"`
+	}{
+		Raw:       string(redacted),
+		Truncated: truncated,
+	})
+	if err != nil {
+		return nil
+	}
+	return wrapped
 }
 
 func maskQwenWorkMachineID(id string) string {
